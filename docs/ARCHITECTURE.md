@@ -305,7 +305,7 @@ A Chromium that runs on the portal's host and reaches a member as a picture. Off
 - **Unit (`rbrowser_launch.py`, `rbrowser_unit/session.py`).** Each session is a transient systemd unit with a dynamic user, limits, a kernel egress deny list (`rbrowser_policy.deny_list`), an ingress BPF filter (`rbrowser_bpf`) and a managed Chromium policy (`rbrowser_policy.build_policy`); Chromium's own sandbox stays on. Inside, a supervisor starts Xvfb, x11vnc on a unix socket, Chromium and a small window manager that shows only browser windows and pop-ups, and answers a control socket (resize, clipboard read).
 - **Bridge (`handle_rbrowser_ws` in `server.py`).** `/ws/rbrowser/{sid}` connects the member's WebSocket to the unit's VNC socket; the member's bytes pass `rbrowser_rfb.ClientFilter`; the unit's bytes are passed on unparsed. Only the browser sign-in that created the session may attach, one window at a time.
 - **Pages.** `static/rbrowser.html` with `js/rbrowser.js` (noVNC client, vendored) and `css/rbrowser.css`; the dashboard card in `dashboard.js`; the admin card in `admin.html` with `js/rbrowser-admin.js`.
-- **Routes and events.** See [API.md](API.md#web-browser-on-the-server-optional-1250) and the README upgrade notes for 1.25.0.
+- **Routes and events.** See [API.md](API.md#web-browser-on-the-server-optional-1250) and the [upgrade notes for 1.25.0](upgrade-notes/v1.25.0.md).
 
 ### 2. Authentication Model
 

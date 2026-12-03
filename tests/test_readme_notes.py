@@ -10,7 +10,12 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-text = (ROOT / "README.md").read_text(encoding="utf-8")
+import notes_text
+
+# The upgrade notes moved out of README.md into docs/upgrade-notes/ (release 1.27.0). `text` is the README with every
+# notes file put back as its "### Upgrade notes for X.Y.Z" section, in the old order, so each check below reads what it
+# read before. The checks at the end of this file look at the README and the files as they are.
+text = notes_text.combined()
 failures = []
 
 
@@ -899,7 +904,7 @@ check("1.22.0: maintenance and announcements are in the API reference and the AP
       and all(x in _html22 for x in ("/api/admin/maintenance", "/api/announcements", "/api/announcements/public", "/api/admin/announcements",
                                      "maintenance_active", "maintenance.global_set", "announcement.delete", "maintenance_changed")))
 check("the README feature section names maintenance mode and announcements",
-      "**Maintenance mode and announcements.**" in text and "[notes for 1.22.0](#upgrade-notes-for-1220)" in text)
+      "**Maintenance mode and announcements.**" in text and "[notes for 1.22.0](docs/upgrade-notes/v1.22.0.md)" in text)
 # --- 1.22.0: reference IDs on block and rate-limit pages ---------------------------------------------
 import blockref as _blockref
 for name, needles in {
@@ -2194,6 +2199,24 @@ check("1.26.3: the notes say what the real unit run of G27 showed, the one failu
 check("1.26.3: the route is in the README's route list, in docs/API.md and in /api-docs, with the 413 and maintenance answers",
       "`POST /api/rbrowser/session/type`" in text.split("- **Routes:**")[1].split("\n")[0] and "#### POST /api/rbrowser/session/type" in (ROOT / "docs" / "API.md").read_text(encoding="utf-8")
       and "/api/rbrowser/session/type" in (ROOT / "static" / "api-docs.html").read_text(encoding="utf-8") and "`413`" in (ROOT / "docs" / "API.md").read_text(encoding="utf-8").split("#### POST /api/rbrowser/session/type")[1].split("####")[0])
+
+# --- the notes live in docs/upgrade-notes/ (release 1.27.0) --------------------------------------------------------
+_readme_now = notes_text.readme()
+_nv = notes_text.versions()
+check("every release of the old README has a notes file, titled 'Upgrade notes for X.Y.Z'",
+      set(notes_text.LEGACY_ORDER) <= set(_nv)
+      and all((ROOT / "docs" / "upgrade-notes" / f"v{v}.md").read_text(encoding="utf-8").startswith(f"# Upgrade notes for {v}\n")
+              for v in notes_text.LEGACY_ORDER), str(_nv))
+check("the README holds no per-release notes section any more", "### Upgrade notes for " not in _readme_now)
+# GitHub stops rendering a README after about 512 KB, so everything after that point is cut off. 400 KB keeps a safe
+# margin; the notes belong in docs/upgrade-notes/, not back in the README.
+check("the README is small enough for GitHub to show all of it (under 400 KB)", len(_readme_now.encode("utf-8")) < 400_000,
+      str(len(_readme_now.encode("utf-8"))))
+check("the README has an 'Upgrade notes' subsection that links the index and the five newest files",
+      "### Upgrade notes\n" in _readme_now and "(docs/upgrade-notes/README.md)" in _readme_now
+      and all(f"(docs/upgrade-notes/v{v}.md)" in _readme_now for v in _nv[:5]))
+check("the index in docs/upgrade-notes/README.md lists every notes file",
+      all(f"(v{v}.md)" in (ROOT / "docs" / "upgrade-notes" / "README.md").read_text(encoding="utf-8") for v in _nv))
 
 if failures:
     print(f"\ntest_readme_notes: {len(failures)} FAILED: " + "; ".join(failures))

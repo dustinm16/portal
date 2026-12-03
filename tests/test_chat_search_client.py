@@ -39,7 +39,8 @@ check("the Load more click goes through loadMoreSearch, which guards a second cl
       and "if (searchMoreBusy) return;" in CHAT[CHAT.index("async function loadMoreSearch"):CHAT.index("function searchResultHtml")])
 
 # ---- documentation ---------------------------------------------------------------
-README = (ROOT / "README.md").read_text()
+import notes_text
+README = notes_text.combined()  # the README with its upgrade notes (now in docs/upgrade-notes/) put back in the old place
 notes = README[README.index("### Upgrade notes for 1.14.0"):]
 for needle in ("from:name", "has:link", "is:pinned", "400", "search_backfill_done", "search_backfill_channel_last_id",
                "batches of 200", "has_link", "chat_fts_map", "Anonymous posts", "staged instance", "10 per minute"):

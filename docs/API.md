@@ -275,7 +275,7 @@ Admin "sign out everywhere": revoke every browser session and token of one user 
 ---
 
 #### Web push (1.19.0)
-A push is sent for a direct message, an @mention or @everyone and a followed stream going live, only to a member with a device and no open chat socket; the payload has no message text and no sender name (see the README upgrade notes for 1.19.0). The device routes need a **browser session or a bearer token with the user's full scope**; API keys (even `*`), stream keys, a token given in the URL and narrow tokens get `403`.
+A push is sent for a direct message, an @mention or @everyone and a followed stream going live, only to a member with a device and no open chat socket; the payload has no message text and no sender name (see the [upgrade notes for 1.19.0](upgrade-notes/v1.19.0.md)). The device routes need a **browser session or a bearer token with the user's full scope**; API keys (even `*`), stream keys, a token given in the URL and narrow tokens get `403`.
 
 - `GET /api/push/config` returns `{"enabled": true, "public_key": "<base64url VAPID key>", "max_devices": 10, "worker_url": "/sw.js", "worker_scope": "/push-sw/"}`; `enabled` is false (and `public_key` null) while the feature is switched off or the key is unavailable.
 - `GET /api/push/subscriptions` returns `{"devices": [{"id", "label", "service", "created_at", "last_success_at", "failure_count", "this_session"}]}`: the caller's own devices, never the endpoint or the keys.

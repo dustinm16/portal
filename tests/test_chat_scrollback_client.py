@@ -61,7 +61,8 @@ check("notifications with a channel message open it in context",
 check("the pop-out chat page is unchanged by scrollback", "history_page" not in (STATIC / "watch.html").read_text())
 
 # ---- documentation ---------------------------------------------------------------
-README = (ROOT / "README.md").read_text()
+import notes_text
+README = notes_text.combined()  # the README with its upgrade notes (now in docs/upgrade-notes/) put back in the old place
 m = re.search(r"### Upgrade notes for 1\.14\.0\n(.*?)(?=\n## |\n### )", README, re.S)
 check("README has an 'Upgrade notes for 1.14.0' section after the 1.13.0 notes",
       m is not None and README.index("### Upgrade notes for 1.14.0") > README.index("### Upgrade notes for 1.13.0"))
