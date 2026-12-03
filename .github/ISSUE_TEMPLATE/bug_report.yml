@@ -1,0 +1,46 @@
+name: Bug report
+description: Something does not work as the README or the upgrade notes say
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Before pasting logs or screenshots, remove host names, addresses, stream keys, tokens and member names.
+        For a security problem use the private report link instead (see SECURITY.md).
+  - type: input
+    id: version
+    attributes:
+      label: Portal release
+      description: Admin > Updates shows it, or run `git describe --tags` in the installation.
+      placeholder: v1.27.0
+    validations:
+      required: true
+  - type: dropdown
+    id: started
+    attributes:
+      label: When did it start
+      options:
+        - After updating (say from which release below)
+        - On a fresh install
+        - It worked before and nothing was updated
+        - Not sure
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect
+      description: The steps, what you saw, and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: setup
+    attributes:
+      label: Setup
+      description: Operating system, Python version, reverse proxy or Cloudflare in front, browser if it is a page problem.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Log lines
+      description: From `journalctl -u portal` around the time, with private details removed. A request ID from the error page helps.
+      render: text

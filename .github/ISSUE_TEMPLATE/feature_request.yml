@@ -1,0 +1,23 @@
+name: Feature request
+description: Something the portal should do for a self-hosted community
+labels: [enhancement]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What do you want to do
+      description: The situation in your community, not only the feature. Who needs it: members, streamers, moderators, the administrator?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: How could it work
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Privacy
+      description: The portal avoids third-party requests and keeps data on the operator's machine.
+      options:
+        - label: This needs a request to a third-party service, from the server or from members' browsers
+        - label: This stores new information about members
