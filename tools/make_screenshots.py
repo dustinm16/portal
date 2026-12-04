@@ -27,6 +27,10 @@ needed. The portal is reached as https://portal.example.org:<port> (a host
 resolver rule maps that name to 127.0.0.1 inside the browser only), so every
 link the portal builds shows the example name.
 
+Picture of 1.27.0 (admin-updates) needs no extra setup: it is the "Checking for updates" card of Admin > Updates, taken
+with the mode set to "Never by itself" through the real route. The staged instance makes no update request from any
+trigger, so no release list is shown (that would need a fake GitHub, and a staged instance refuses to ask at all).
+
 Pictures of 1.18.0 (share-expiry, api-keys, admin-signin-limits) need no extra setup: their
 demo data (shares with end times, three administrator keys) is seeded with the rest.
 
@@ -1246,6 +1250,22 @@ def _sysmon_services(s):
 def _backups(s):
     page = admin_page(s, "settings", "#backups-body table")
     s.save("admin-backups", page.locator("#backups-card"))
+
+
+@shot("admin-updates")
+def _admin_updates(s):
+    """Admin > Updates, the card that chooses when the portal asks GitHub (1.27.0). The staged instance makes no
+    update request from any trigger; the mode is set to "Never by itself" through the real route so that the cards
+    and the choice say the same thing. Only that card is taken: the System card of the tab runs `apt` on this machine."""
+    admin_ = api_page(s, s.admin_ctx)
+    try:
+        api_ok(admin_, "PUT", "/api/admin/updates/settings", {"check_mode": "off"})
+    finally:
+        admin_.close()
+    page = admin_page(s, "updates", "#update-mode input[name=update-check-mode]")
+    page.wait_for_timeout(800)
+    assert_clean(s, page, "admin-updates", "#update-mode")
+    s.save("admin-updates", page.locator("#update-mode"))
 
 
 @shot("admin-security-events")
