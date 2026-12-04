@@ -31,7 +31,7 @@
         '(not their versions) and pip\'s own User-Agent, which names the distribution name and version, the kernel release, the CPU type, and the Python, OpenSSL, glibc, pip and setuptools versions. Under "Never by itself" neither check runs on its own; a superadmin\'s ' +
         'Check for Updates runs both, and pressing Apply contacts GitHub (and PyPI for pip) as well.';
 
-    var NO_GIT = 'This installation is not a git checkout (there is no .git folder), so the portal cannot be updated from ' +
+    var NO_GIT = 'This installation is not a git checkout (it has no git repository of its own), so the portal cannot be updated from ' +
         'this page. To update it: download the release from GitHub and install it by hand over this folder (keep .env and ' +
         'the data), or install again with git clone and point the service at the new copy. Take a backup first.';
 

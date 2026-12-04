@@ -356,7 +356,7 @@ class NoGitCheckout(RuntimeError):
     """The installation has no git checkout, so a portal update cannot be applied from the page."""
 
 
-NO_GIT_MESSAGE = ("This installation is not a git checkout (there is no .git folder), so the portal cannot be "
+NO_GIT_MESSAGE = ("This installation is not a git checkout (it has no git repository of its own), so the portal cannot be "
                   "updated from this page. Download the release from GitHub and install it by hand, or install "
                   "again with git clone. Nothing was changed.")
 

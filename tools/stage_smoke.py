@@ -434,7 +434,7 @@ class StagedServer:
         return "\n".join(text.splitlines()[-lines:])
 
 
-_LOG_PROBLEMS = ("Traceback (most recent call last)", "Migration skipped")
+_LOG_PROBLEMS = ("Traceback (most recent call last)", "Migration skipped", "Schema change failed at start")
 
 
 def log_problems(text: str) -> list[str]:
