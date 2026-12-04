@@ -4260,7 +4260,11 @@ Delete one archive.
 
 ### Updates (Admin, 1.27.0)
 
-The Update Manager routes. Credentials: any credential of an account whose role is `admin` or `superadmin` (members get `403`; a stream key is refused). `PUT .../settings` additionally needs a credential with admin power and the `superadmin` role. Apply, rollback and snapshots are as before.
+The Update Manager routes. Who may call them:
+
+- `GET .../notice` and `GET .../settings`: any credential of an account whose role is `admin` or `superadmin` (members get `403`; a stream key is refused).
+- `GET .../status`, `POST .../check`, `GET .../jobs/{id}`, `GET .../history` and `GET .../snapshots`: the role `admin` or `superadmin` and a credential with the `admin` scope (a login session has it); a narrowly scoped key gets `403`.
+- `POST .../apply`, `POST .../rollback`, `POST .../snapshots` (create) and `DELETE .../snapshots/{id}`, and `PUT .../settings`: the role `superadmin` and a credential with the `admin` scope, the rule of the backups. An administrator's login session and a superadmin's narrowly scoped key get `403`. Before 1.27.0 Apply, rollback and snapshot delete let both through, and snapshot create let through any administrator.
 
 When the portal asks GitHub is the setting `update_check_mode` (below). It decides only the automatic requests: the status route, the daily tick and the alert loop. A check ordered by a person (`POST /api/admin/updates/check`, `server.py check-updates`) always asks, except in a staged instance (`PORTAL_STAGE_MODE=1`), which makes no update request from any trigger.
 
@@ -4281,7 +4285,7 @@ Since 1.27.0 `portal` also has:
 Asks GitHub now and refreshes the cache (the latest portal release, the list of releases when it is newer, the latest MediaMTX release, and the pip check, which asks PyPI). With `update_check_mode` `off` only a superadmin may (`403` for an administrator). Same body as the status route, without `schema`.
 
 #### GET /api/admin/updates/notice
-What the admin notice shows: `{"available": false}` or `{"available": true, "version": "1.27.0", "current": "v1.26.3", "security": true, "checked_at": "..."}`. It reads the last successful check, which is also saved in the setting `update_last_check` (the latest version, the security flag and the time, nothing else), so it survives a restart, and it never makes a request to GitHub. `checked_at` is when the saved answer was made; the pages show it as the notice's tooltip. Only a plain `X.Y.Z` newer than the running version is shown; anything else, or an equal or older one, answers `{"available": false}`. The answer has `Cache-Control: no-store`. `403` for a member, `401` signed out.
+What the admin notice shows: `{"available": false}` or `{"available": true, "version": "1.27.0", "security": true, "checked_at": "..."}`. It reads the last successful check, which is also saved in the setting `update_last_check` (the latest version, the security flag and the time, nothing else), so it survives a restart, and it never makes a request to GitHub. `checked_at` is when the saved answer was made; the pages show it as the notice's tooltip. Only a plain `X.Y.Z` newer than the running version is shown; anything else, or an equal or older one, answers `{"available": false}`. The answer has `Cache-Control: no-store`. `403` for a member, `401` signed out.
 
 #### GET /api/admin/updates/settings
 `{"check_mode": "on_view", "modes": ["on_view", "daily", "off"], "can_change": true}` (`can_change` is true for a superadmin).
@@ -4290,7 +4294,7 @@ What the admin notice shows: `{"available": false}` or `{"available": true, "ver
 `{"check_mode": "on_view" | "daily" | "off"}`. Superadmin only. `on_view` (default): a check when an administrator opens the update status (the answer is kept for an hour), when Check for Updates is pressed, and once a day while a system webhook listens for `update.available`. `daily`: that, and the portal also asks GitHub once a day by itself for the portal and MediaMTX versions (not pip or apt; the first time about ten minutes after start). `off`: no automatic request for portal or MediaMTX versions. The update alert (`update.available`, once per version) follows the mode: `off` sends none (not even after a Check now), `daily` announces from the daily check, `on_view` announces from the daily look that runs while a system hook listens, and from a check made when an administrator opens the status. Answer `{"check_mode", "changed"}`; `400` for an unknown value. A change is audited as `updates.check_mode` with `from` and `to` and recorded as the security event `update_check_mode_changed` (`was`, `now`); saving the same value writes neither.
 
 #### POST /api/admin/updates/apply
-Superadmin. `portal` on an installation that is not a git checkout of its own (no `.git` folder, or a folder inside another repository) answers `409` `{"error": "...", "no_git": true}` and starts no job. A MediaMTX update downloads `checksums.sha256` from the same release, compares the archive's SHA-256 before anything is unpacked, and refuses (the job fails with the reason in its log, the installed binary is kept) on a mismatch, a missing checksum file or an archive without a line in it. Downloads are capped (archive 150 MB, checksum file 64 KB). This detects a corrupted or swapped archive, not a compromised release.
+Superadmin with a credential of admin power (an administrator's login session is refused with `403`). `portal` on an installation that is not a git checkout of its own (no `.git` folder, or a folder inside another repository) answers `409` `{"error": "...", "no_git": true}` and starts no job. A MediaMTX update downloads `checksums.sha256` from the same release, compares the archive's SHA-256 before anything is unpacked, and refuses (the job fails with the reason in its log, the installed binary is kept) on a mismatch, a missing checksum file or an archive without a line in it. Downloads are capped (archive 150 MB, checksum file 64 KB). This detects a corrupted or swapped archive, not a compromised release.
 
 ### IP Blocking, Never-Ban List and Proxy Trust (Admin)
 

@@ -8475,7 +8475,7 @@
                     badgeText = 'Update available';
                     const targetVersion = latest !== 'unknown' ? latest.replace(/^v/, '') : '';
                     if (component === 'portal' && data.git === false) {
-                        // no .git folder: the server would refuse it, so the page does not offer it
+                        // no git repository of its own: the server would refuse it, so the page does not offer it
                     } else
                     applyBtn = `<button class="range-btn" style="margin-top:0.75rem;" data-update-component="${escapeHtml(component)}" data-update-version="${escapeHtml(targetVersion)}">Update to ${escapeHtml(latest)}</button>`;
                 } else if (data.dev_build) {
