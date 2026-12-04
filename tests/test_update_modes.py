@@ -131,6 +131,8 @@ async def call(env, who, method, path, **kw):
 async def main():
     env = await H.boot(names=("sup", "adm", "bob"), superadmin=("sup",))
     await env.db.set_user_role(env.uid["adm"], "admin")
+    await env.sessions["adm"].close()
+    env.sessions["adm"] = await H.login(env.base, "adm")      # signed in after the promotion: the session holds scope "*"
     tmp = Path(tempfile.mkdtemp(prefix="portal-test-upd-"))
     gh = TestServer(web.Application(), host="127.0.0.1")
     gh.app.router.add_route("*", "/{tail:.*}", fake_github)
@@ -310,7 +312,8 @@ async def main():
     check("off: the alert loop makes no request even with a hook that listens", n == "off" and total() == 0 and not noted, (n, hits))
     reset_hits()
     st, body = await call(env, "adm", "POST", "/api/admin/updates/check")
-    check("off: an administrator's Check now is refused and asks nothing", st == 403 and total() == 0, (st, body, hits))
+    check("off: an administrator's Check now is refused by the off-mode rule (its own message) and asks nothing",
+          st == 403 and total() == 0 and "switched off" in (body or {}).get("error", ""), (st, body, hits))
     st, body = await call(env, "bob", "POST", "/api/admin/updates/check")
     check("a member cannot run a check at all", st == 403 and total() == 0, (st, hits))
     announced.clear()
@@ -740,6 +743,25 @@ async def main():
     import inspect
     check("PortalServer.start reads the version with a 10 s budget",
           "_get_portal_version(timeout=10)" in inspect.getsource(server.PortalServer.start))
+    # only one git read at start: _load_rbrowser_state takes the value start read, it does not run git again
+    reads = []
+
+    async def counting_read(*a, **k):
+        reads.append(1)
+        return "v-fresh"
+    saved_get, saved_cached = um._get_portal_version, um._running_version
+    um._get_portal_version, um._running_version = counting_read, "v-from-start"
+    try:
+        await server._load_rbrowser_state()
+        seeded_version = server._rbrowser_cfg.get("portal_version")
+    finally:
+        um._get_portal_version, um._running_version = saved_get, saved_cached
+    check("_load_rbrowser_state reuses the version start read: no second git read, same value",
+          not reads and seeded_version == "v-from-start", (reads, seeded_version))
+    check("PortalServer.start seeds the shared version from its one budgeted read",
+          "update_manager._running_version = _running_version" in inspect.getsource(server.PortalServer.start)
+          and inspect.getsource(server.PortalServer.start).count("_get_portal_version(") == 1
+          and "_get_portal_version(" not in inspect.getsource(server._load_rbrowser_state))
     um.PORTAL_DIR = nogit
     um._get_portal_version = portal_ver
     try:

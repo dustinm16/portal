@@ -34384,7 +34384,8 @@ async def _load_rbrowser_state() -> None:
             raw = None
         cfg[key] = _rbrowser_decode(key, raw)
     try:
-        version = await update_manager._get_portal_version()
+        # the value PortalServer.start read at the top (with its 10 s budget): git is run once at start
+        version = await update_manager._cached_running_version()
     except Exception:
         version = "unknown"
     cfg.update(portal_port=int(Config.PORT), portal_version=str(version), portal_unit=_rbrowser_portal_unit(),
@@ -36207,10 +36208,12 @@ class PortalServer:
         # The running version is known before the migrations run, so a failed schema change on
         # a newer database is worded as expected (see schema_state)
         try:
-            # a short budget: a hanging git must not hold the listener for minutes (the VERSION file answers then)
+            # The one version read of the start, with a short budget: a hanging git must not hold the listener
+            # for minutes (the VERSION file answers then). The notice and the rbrowser settings reuse the value.
             _running_version = await update_manager._get_portal_version(timeout=10)
         except Exception:
             _running_version = None
+        update_manager._running_version = _running_version or "unknown"
         db.running_version = _running_version
         await db.connect()
         logger.info(f"Database connected: {Config.DATABASE_PATH}")
