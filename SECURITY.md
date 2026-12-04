@@ -13,9 +13,12 @@ and the way to receive it is to update.
 | Newest release ([releases page](https://github.com/dustinm16/portal/releases/latest)) | Yes |
 | Anything older | No: update first |
 
-Every release has upgrade notes with a "how to go back" part, see [docs/upgrade-notes](docs/upgrade-notes/README.md).
-A release that fixes a security problem has a `Security` heading in its release notes, and the portal's own update
-notice (Admin > Updates) says "includes security fixes" for it.
+Every release has upgrade notes (from 1.14.0 on with a "how to go back" part), see
+[docs/upgrade-notes](docs/upgrade-notes/README.md). A release that fixes a security problem has a `## Security` heading
+in its release notes on GitHub. A portal that is on 1.27.0 or later reads that heading: its update notice for
+administrators says "includes security fixes", and Admin > Updates marks the release. This works only when the
+release text has the heading, when the release list could be loaded and when the heading is within the first 64 KB;
+a portal on an older release has no such notice, so read the releases page or watch the repository.
 
 ## Reporting a vulnerability
 

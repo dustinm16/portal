@@ -497,11 +497,13 @@ MOVED_ON_1_24_2 = {"admin.js": 42, "user-connections.js": 63, "push.js": 7, "voi
                    "live-ops-admin.js": 6, "recordings-admin.js": 5, "dashboard.js": 61}
 # ... and in 1.25.0 (the Web Browser card on the dashboard, shown only when the status answer says allowed): the version the page loads now
 MOVED_ON_1_25_0 = {"dashboard.js": 62}
+# ... and in 1.27.0 (the update notice script is loaded by portal.js): the version the pages load now
+MOVED_ON_1_27_0 = {"portal.js": 53}
 _pages = {p.name: p.read_text(encoding="utf-8") for p in (ROOT / "static").glob("*.html")}
 for js, ver in (("portal.js", 46), ("push.js", 4), ("admin.js", 39), ("chat-notify.js", 1)):
     loaded = {m for t_ in _pages.values() for m in re.findall(rf"/static/js/{re.escape(js)}\?v=(\d+)", t_)}
     check(f"1.19.0 states {js} as version {ver} and the pages load exactly that",
-          loaded in ({str(ver)}, {str(MOVED_ON_1_22.get(js))}, {str(MOVED_ON_1_23.get(js))}, {str(MOVED_ON_1_24.get(js))}, {str(MOVED_ON_1_24_2.get(js))})
+          loaded in ({str(ver)}, {str(MOVED_ON_1_22.get(js))}, {str(MOVED_ON_1_23.get(js))}, {str(MOVED_ON_1_24.get(js))}, {str(MOVED_ON_1_24_2.get(js))}, {str(MOVED_ON_1_27_0.get(js))})
           and re.search(rf"`{re.escape(js)}`[^.]*?version {ver}", sec19) is not None, str(loaded))
 check("the README names the three pictures and they exist",
       all(f"docs/screenshots/{n}.png" in text and (ROOT / "docs" / "screenshots" / f"{n}.png").is_file()
@@ -798,6 +800,7 @@ _static21 = next((b for b in re.findall(r"^- (\*\*Static files\.\*\*.*)$", _sec2
 _pl = (ROOT / "static" / "vod-player.html").read_text()
 check("1.21.0: the Static files bullet states the versions vod-player.html really loads (portal.css moved on to 56 in 1.22.0)",
       all(f"`{f}` v{v}" in _static21 or str(MOVED_ON_1_22.get(f)) == v or str(MOVED_ON_1_23.get(f)) == v or str(MOVED_ON_1_24.get(f)) == v or str(MOVED_ON_1_24_2.get(f)) == v
+                                                or str(MOVED_ON_1_27_0.get(f)) == v
           for f, v in re.findall(r"/static/(?:js|css)/([\w.-]+)\?v=(\d+)", _pl))
       and "`portal.css` v55" in _static21 and "portal.css?v=56" in _pl, _static21[:200])
 
@@ -1160,7 +1163,7 @@ check("1.23.0 (saved): What You Get has a Saved Messages part, API.md and api-do
 check("1.23.0 (saved): the static versions the notes name are the ones loaded",
       "`chat-saved.js` is new (v6" in _sec23s and "`portal.js` is now v52" in _sec23s
       and re.search(r"chat-saved\.js\?v=6\b", (ROOT / "static" / "chat.html").read_text()) is not None
-      and all("portal.js?v=52" in (ROOT / "static" / n).read_text() for n in ("chat.html", "index.html", "admin.html")))
+      and all(f"portal.js?v={MOVED_ON_1_27_0['portal.js']}" in (ROOT / "static" / n).read_text() for n in ("chat.html", "index.html", "admin.html")))
 
 _low74 = text.split("### Saved Messages and Reminders", 1)[1].split("\n###", 1)[0].lower()
 check("1.23.0 (saved): the notes say a reminder for a direct message opens the Saved view and then the conversation, not the message in context",
@@ -2217,6 +2220,68 @@ check("the README has an 'Upgrade notes' subsection that links the index and the
       and all(f"(docs/upgrade-notes/v{v}.md)" in _readme_now for v in _nv[:5]))
 check("the index in docs/upgrade-notes/README.md lists every notes file",
       all(f"(v{v}.md)" in (ROOT / "docs" / "upgrade-notes" / "README.md").read_text(encoding="utf-8") for v in _nv))
+
+# ---- 1.27.0: updates you can find, read and trust (the notes are a file: docs/upgrade-notes/v1.27.0.md) ----
+_n1270_raw = (ROOT / "docs" / "upgrade-notes" / "v1.27.0.md").read_text(encoding="utf-8") if (ROOT / "docs" / "upgrade-notes" / "v1.27.0.md").is_file() else ""
+_n1270 = _n1270_raw
+_heads1270 = re.findall(r"^## (.+)$", _n1270_raw, re.M)
+check("1.27.0: the notes file exists, is titled 'Upgrade notes for 1.27.0' and has the In one minute, Breaking changes, Security and Going back headings",
+      _n1270_raw.startswith("# Upgrade notes for 1.27.0\n")
+      and all(h in _heads1270 for h in ("In one minute", "Breaking changes", "Security", "Going back to 1.26.3")), str(_heads1270))
+check("1.27.0: In one minute comes first and Breaking changes is the next section (the order an operator reads them)",
+      _heads1270[:2] == ["In one minute", "Breaking changes"], str(_heads1270))
+_static1270 = {}
+for _f, _v in re.findall(r"`([a-z-]+\.js)` v(\d+)", _n1270_raw.split("Static files in this release.")[-1]):
+    _static1270[_f] = _v
+_html1270 = {p.name: p.read_text(encoding="utf-8") for p in (ROOT / "static").glob("*.html")}
+_loaders1270 = [n for n, t_ in _html1270.items() if "/static/js/portal.js?v=" in t_]
+check("1.27.0: every static file version the notes name is the one loaded (portal.js by every page that loads it, the two admin scripts by admin.html, update-notice.js by portal.js)",
+      set(_static1270) == {"portal.js", "update-notice.js", "updates-admin.js", "schema-admin.js"}
+      and len(_loaders1270) >= 15
+      and all(f"/static/js/portal.js?v={_static1270['portal.js']}" in _html1270[n] for n in _loaders1270)
+      and f"/static/js/updates-admin.js?v={_static1270['updates-admin.js']}" in _html1270["admin.html"]
+      and f"/static/js/schema-admin.js?v={_static1270['schema-admin.js']}" in _html1270["admin.html"]
+      and f"/static/js/update-notice.js?v={_static1270['update-notice.js']}" in (ROOT / "static" / "js" / "portal.js").read_text(encoding="utf-8")
+      and str(MOVED_ON_1_27_0["portal.js"]) == _static1270["portal.js"], str(_static1270))
+check("1.27.0: the README no longer has the update-check marker, and says what each check sends to GitHub and PyPI",
+      "<!-- update-check-disclosure -->" not in _readme_now
+      and all(x in _readme_now.split("## Staying up to date")[1].split("\n## ")[0]
+              for x in ("api.github.com", "pypi.org", "once per installed package", "a fixed `User-Agent`", "Never by itself", "Once a day by itself")), "marker or disclosure text")
+_ver1270 = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
+_chg1270 = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+_top1270 = re.search(r"^## \[(\d+\.\d+\.\d+)\][^\n]*- (\d{4}-\d\d-\d\d)$", _chg1270, re.M)
+_idx1270 = (ROOT / "docs" / "upgrade-notes" / "README.md").read_text(encoding="utf-8")
+check("1.27.0: VERSION, the top CHANGELOG entry, the notes file and the index agree (1.27.0, 2026-12-04, with Breaking changes and both links)",
+      _ver1270 == "1.27.0" and _top1270 is not None and _top1270.group(1) == "1.27.0" and _top1270.group(2) == "2026-12-04"
+      and "| [1.27.0](v1.27.0.md) | 2026-12-04 | updates you can find, read and trust |" in _idx1270
+      and "(docs/upgrade-notes/v1.27.0.md)" in _chg1270.split("## [1.26.3]")[0] and "releases/tag/v1.27.0" in _chg1270.split("## [1.26.3]")[0]
+      and "Breaking changes:" in _chg1270.split("## [1.26.3]")[0] and "**v1.27.0 - updates you can find, read and trust**" in _chg1270, f"{_ver1270} {_top1270}")
+check("1.27.0: what the notes say about the code is what the code has (the pinned MediaMTX release, the User-Agent, the redirect hosts, the size limits, the modes, the removed units and the old log line)",
+      all(x in _n1270_raw for x in ("`MEDIAMTX_VERSION = \"1.21.3\"`", "`User-Agent: open-relay-portal-update-check`", "100 releases, 64 KB per body, 512 KB in total", "`on_view`", "`daily`", "`off`", "`Migration skipped (non-duplicate error)`"))
+      and __import__("setup").MEDIAMTX_VERSION == "1.21.3"
+      and __import__("update_manager").GITHUB_USER_AGENT == "open-relay-portal-update-check"
+      and (__import__("update_manager").MAX_RELEASES, __import__("update_manager").MAX_BODY_BYTES, __import__("update_manager").MAX_NOTES_BYTES) == (100, 64 << 10, 512 << 10)
+      and __import__("update_manager").CHECK_MODES == ("on_view", "daily", "off")
+      and all(f"`{h}`" in _n1270_raw for h in sorted(__import__("mediamtx_integrity").REDIRECT_HOSTS))
+      and not (ROOT / "portal-update.service").exists() and not (ROOT / "portal-update.timer").exists()
+      and "Migration skipped" not in (ROOT / "database.py").read_text(encoding="utf-8")
+      and "Schema change failed at start" in (ROOT / "database.py").read_text(encoding="utf-8"))
+check("1.27.0: the notes say the notice and the notes box only exist from 1.27.0 on, that a rollback to 1.26.3 is not recorded, what the old code does with the new settings, and what comes back",
+      "have no notice and no notes box, so 1.27.0 itself is not flagged" in _n1270_raw and "**The rollback is not recorded.**" in _n1270_raw
+      and "**The new settings are ignored.**" in _n1270_raw and "**The choice does not survive going back.**" in _n1270_raw
+      and "**The things this release fixed come back with the code:**" in _n1270_raw
+      and "no table, column or index was added" in _n1270_raw)
+check("1.27.0: the notes say the checksum detects a corrupted or swapped archive and not a compromised release, and claim no anonymity, end-to-end encryption or third-party-free update",
+      "does not detect a compromised release" in _n1270_raw and "This is not anonymity" in _n1270_raw
+      and not re.search(r"end-to-end|no third part|anonymous request", _n1270_raw, re.I))
+check("1.27.0: the notes carry no emoji", not re.search("[\U0001F000-\U0001FFFF\u2600-\u27BF]", _n1270_raw))
+check("1.27.0: the upgrade-notes pending files are gone and nothing refers to them",
+      not list((ROOT / "docs" / "upgrade-notes").glob("pending-*.md")))
+check("1.27.0: the notes say where the old README anchors went",
+      "README.md#upgrade-notes-for-1240" in _n1270_raw and "docs/upgrade-notes/v1.24.0.md" in _n1270_raw)
+check("1.27.0: docs/API.md and /api-docs describe the schema key of the status answer",
+      all("newer_release" in t_ and "migration_failures" in t_ and "failures_expected" in t_
+          for t_ in ((ROOT / "docs" / "API.md").read_text(encoding="utf-8"), (ROOT / "static" / "api-docs.html").read_text(encoding="utf-8"))))
 
 if failures:
     print(f"\ntest_readme_notes: {len(failures)} FAILED: " + "; ".join(failures))

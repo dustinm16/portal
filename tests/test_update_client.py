@@ -46,7 +46,7 @@ check("every page loads the same portal.js version",
 
 FIELDS = ("the distribution name and version, the kernel release, the CPU type, and the Python, OpenSSL, glibc, pip and "
           "setuptools versions")
-NOTES = " ".join((ROOT / "docs" / "upgrade-notes" / "pending-updates.md").read_text().split())
+NOTES = " ".join((ROOT / "docs" / "upgrade-notes" / "v1.27.0.md").read_text().split())
 check("the page sentence and the upgrade notes list the same fields of pip's User-Agent", FIELDS in " ".join(TAB.split()) and FIELDS in NOTES)
 try:
     import json as _json

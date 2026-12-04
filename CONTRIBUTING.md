@@ -29,6 +29,10 @@ venv/bin/python tools/stage_smoke.py                                        # th
 Tests are plain scripts, not pytest: each prints a line per check and exits non-zero on a failure. The staged smoke
 test is described in the [README](README.md#contributing); it never touches a real database or port 443.
 
+A pull request runs the checks workflow (`.github/workflows/checks.yml`): every Python file compiles, the flake8
+command above is clean, and `tests/test_doc_links.py`, `tests/test_version_file.py` and `tests/test_readme_notes.py`
+pass. It does not run the other test files or the smoke test, so run the ones that touch your change yourself.
+
 What a pull request should have:
 
 - one change, described in the pull request text: what it does and why;
@@ -44,7 +48,10 @@ For a larger change, open an issue first so the direction can be agreed before y
 
 Releases are tagged `vMAJOR.MINOR.PATCH` on `master`. Each has an entry in [CHANGELOG.md](CHANGELOG.md), a file in
 [docs/upgrade-notes](docs/upgrade-notes/README.md) and a GitHub release. A release that fixes a security problem
-has a `Security` heading in its notes; one that needs action from operators has a `Breaking changes` heading.
+has a `## Security` heading in its notes; one that needs action from operators has a `## Breaking changes` heading
+(the portal shows both to administrators: a security mark and a Breaking changes box for every release an update
+skips). The file `VERSION` must equal the tag: it is the version of an installation that has no git checkout of its
+own, and `tests/test_version_file.py` checks it against the top entry of CHANGELOG.md.
 
 ## Licence
 
