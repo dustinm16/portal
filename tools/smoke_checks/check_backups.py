@@ -124,7 +124,10 @@ async def main():
     res = {}
     before = set(os.listdir(adir))
     job = {"id": "smoke", "log": []}
-    await um._run_apply(job, "portal", None)
+    try:
+        await um._run_apply(job, "portal", None)
+    except Exception as e:
+        res["first_run_error"] = str(e)[:200]
     new = sorted(set(os.listdir(adir)) - before)
     res["fresh_archive"] = len(new) == 1
     res["git_after_backup"] = any(" fetch " in c or "checkout" in c for c in calls)
@@ -146,6 +149,7 @@ async def main():
         um.shutil.disk_usage = real
     # only the read-only version lookup may have run; no fetch, checkout or pip
     res["nothing_ran"] = not any(("fetch" in c or "checkout" in c or "pip" in c) for c in calls)
+    res["has_git"] = um.has_git_checkout()
     await db.conn.close()
     print("RESULT " + json.dumps(res))
 
@@ -180,6 +184,60 @@ async def main():
     print("RESULT " + json.dumps(res))
 
 asyncio.run(main())
+'''
+
+NO_GIT = r'''
+# Without a git repository of its own a portal Apply is refused at once: the route answers 409 with the message,
+# the command line prints one line and exits 1, and no backup archive is written. Updates are off in the staged
+# server, so the switch is turned off here, in this process only.
+import asyncio, io, json, os, sys, time, contextlib
+from config import Config
+import update_manager as um
+import backup_manager as bm
+
+Config.STAGE_MODE = False
+import server
+
+res = {"has_git": um.has_git_checkout()}
+adir = bm.archives_dir()
+before = set(os.listdir(adir))
+
+async def _allow(request):
+    return {"id": 1, "username": "x"}, None
+server._updates_superadmin = _allow
+
+class _Req:
+    async def json(self):
+        return {"component": "portal"}
+
+async def route():
+    t = time.monotonic()
+    resp = await server.http_admin_updates_apply(_Req())
+    res["route_seconds"] = round(time.monotonic() - t, 2)
+    res["route_status"] = resp.status
+    body = json.loads(resp.text)
+    res["route_no_git"] = body.get("no_git") is True
+    res["route_message"] = body.get("error") == um.NO_GIT_MESSAGE
+
+asyncio.run(route())
+
+# the command line, `server.py update --component portal`, through the real entry point
+out = io.StringIO()
+sys.argv = ["server.py", "update", "--component", "portal"]
+code = None
+t = time.monotonic()
+try:
+    with contextlib.redirect_stdout(out):
+        server.main()
+except SystemExit as e:
+    code = e.code
+res["cli_seconds"] = round(time.monotonic() - t, 2)
+res["cli_exit"] = code
+lines = [l for l in out.getvalue().splitlines() if l.strip()]
+res["cli_lines"] = lines
+res["cli_message"] = any(um.NO_GIT_MESSAGE in l for l in lines)
+res["new_archives"] = sorted(set(os.listdir(adir)) - before)
+print("RESULT " + json.dumps(res))
 '''
 
 WRITES = r'''
@@ -262,6 +320,25 @@ def _result(out):
             except ValueError:
                 return {}
     return {}
+
+
+async def _git_repo(ctx) -> str:
+    """Give the staged install a real git repository of its own: git init, one empty commit, one tag. Nothing is
+    added to it, so it is small and the staged files stay as they are. Returns "" or the reason it failed. The caller
+    removes the .git folder when it is done, so no other check sees a repository."""
+    stage = str(ctx.stage_dir)
+    env = dict(ctx._env)
+    env["GIT_CONFIG_NOSYSTEM"] = "1"
+    for args in (["init", "-q"],
+                 ["-c", "user.name=smoke", "-c", "user.email=smoke@localhost", "commit", "-q", "--allow-empty", "-m", "smoke"],
+                 ["tag", "v0.0.0-smoke"]):
+        proc = await asyncio.create_subprocess_exec("git", *args, cwd=stage, env=env,
+                                                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+        out, _ = await proc.communicate()
+        if proc.returncode != 0:
+            shutil.rmtree(os.path.join(stage, ".git"), ignore_errors=True)
+            return f"git {args[0] if args[0] != '-c' else 'commit'}: {out.decode('utf-8', 'replace')[-200:]}"
+    return ""
 
 
 def _free_port():
@@ -836,17 +913,41 @@ async def run(ctx):
                res.get("startup_skipped_in_stage") and res.get("startup_ran_when_due") and res.get("startup_not_repeated"), str(res))
         ctx.ok("backups: scheduled job does nothing when disabled", res.get("disabled_skips") is True and res.get("status") == "ok", str(res))
 
-        # ---- update: a backup first, and no update when the backup fails
-        rc, out = await ctx.run_py(UPDATE)
+        # ---- update: a portal Apply needs a git repository of its own (update_manager.has_git_checkout), and the
+        # staged copy has none. First prove the refusal (no repository: answered at once, no archive); then give the
+        # stage a throwaway repository for the checks that need an Apply to get as far as its backup, and remove it.
+        rc, out = await ctx.run_py(NO_GIT)
         res = _result(out)
-        ctx.ok("backups: an update run leaves a fresh archive and then runs", res.get("fresh_archive") and res.get("git_after_backup")
-               and res.get("log_mentions_backup"), out.strip()[-300:])
-        ctx.ok("backups: a failed backup stops the update before anything runs", res.get("refused") and res.get("nothing_ran"), str(res))
+        ctx.ok("backups: without a git repository an Apply is refused at once, on the route and on the command line, and writes no archive",
+               res.get("has_git") is False
+               and res.get("route_status") == 409 and res.get("route_no_git") and res.get("route_message")
+               and res.get("route_seconds", 99) < 5
+               and res.get("cli_exit") == 1 and res.get("cli_message")
+               and len([l for l in res.get("cli_lines", []) if l.startswith("Error:")]) == 1
+               and not any(l.startswith("Job started") for l in res.get("cli_lines", []))
+               and res.get("cli_seconds", 99) < 5
+               and res.get("new_archives") == [], out.strip()[-400:])
 
-        rc, out = await ctx.run_py(CLI_UPDATE)
-        res = _result(out)
-        ctx.ok("backups: an update started from the command line (no database connection) takes its backup first",
-               res.get("completed") and res.get("fresh_archive"), out.strip()[-300:])
+        git_err = await _git_repo(ctx)
+        try:
+            if git_err:
+                for name in ("an update run leaves a fresh archive and then runs",
+                             "a failed backup stops the update before anything runs",
+                             "an update started from the command line (no database connection) takes its backup first"):
+                    ctx.ok("backups: " + name, False, "could not give the stage a git repository: " + git_err)
+            else:
+                rc, out = await ctx.run_py(UPDATE)
+                res = _result(out)
+                ctx.ok("backups: an update run leaves a fresh archive and then runs", res.get("has_git") and res.get("fresh_archive")
+                       and res.get("git_after_backup") and res.get("log_mentions_backup"), out.strip()[-300:])
+                ctx.ok("backups: a failed backup stops the update before anything runs", res.get("refused") and res.get("nothing_ran"), str(res))
+
+                rc, out = await ctx.run_py(CLI_UPDATE)
+                res = _result(out)
+                ctx.ok("backups: an update started from the command line (no database connection) takes its backup first",
+                       res.get("completed") and res.get("fresh_archive"), out.strip()[-300:])
+        finally:
+            shutil.rmtree(os.path.join(ctx.stage_dir, ".git"), ignore_errors=True)
 
         rc, out = await ctx.run_py(WRITES)
         res = _result(out)
