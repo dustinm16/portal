@@ -6,6 +6,8 @@ inline code spans are not links and are skipped, as are http(s), mailto and othe
 directory is fine when the directory exists. A root-absolute link (`/guides`) fails: on GitHub it points into the
 repository, not at a route of a running portal, so it is dead; write the path in code instead.
 
+It also checks the YAML under .github for plain values that would not parse (see yaml_plain_value_problems).
+
 Run: venv/bin/python tests/test_doc_links.py
 """
 
@@ -140,6 +142,45 @@ for path in files():
 
 check("README.md, CHANGELOG.md and the upgrade notes were all read",
       {"README.md", "CHANGELOG.md", "docs/upgrade-notes/README.md"} <= {p.relative_to(ROOT).as_posix() for p in files()} and checked > 50, str(checked))
+
+# The files under .github are YAML that GitHub parses when it shows a form or runs a workflow. The portal venv has no
+# yaml module and the checks workflow installs only requirements.txt, so this is not a parser: it finds the one
+# hazard that broke feature_request.yml, a plain (unquoted) value that holds ": " (a second mapping) or starts with an
+# indicator character (@ ` %). Block scalars (`run: |`) and quoted or flow values are skipped.
+KEY_VALUE = re.compile(r"""^(\s*)(?:-\s+)?(?:[A-Za-z_][\w.-]*|"[^"]*"|'[^']*'):\s+(\S.*)$""")
+
+
+def yaml_plain_value_problems(text):
+    problems = []
+    skip_deeper_than = None
+    for n, line in enumerate(text.split("\n"), 1):
+        indent = len(line) - len(line.lstrip())
+        if skip_deeper_than is not None:
+            if not line.strip() or indent > skip_deeper_than:
+                continue
+            skip_deeper_than = None
+        m = KEY_VALUE.match(line)
+        if not m:
+            continue
+        value = re.sub(r"\s+#.*$", "", m.group(2)).strip()
+        if value[:1] in ("|", ">"):
+            skip_deeper_than = len(m.group(1))
+            continue
+        if value[:1] in ('"', "'", "[", "{"):
+            continue
+        if ": " in value or value[:1] in ("@", "`", "%") or value.endswith(":"):
+            problems.append(f"line {n}: {value[:50]}")
+    return problems
+
+
+github_yaml = sorted((ROOT / ".github").rglob("*.yml"))
+check("the .github folder has its YAML files (the workflow and the issue forms)", len(github_yaml) >= 4, str(len(github_yaml)))
+for path in github_yaml:
+    check(f"{path.relative_to(ROOT).as_posix()}: no plain value that holds ': ' or starts with an indicator",
+          not yaml_plain_value_problems(path.read_text(encoding="utf-8")),
+          "; ".join(yaml_plain_value_problems(path.read_text(encoding="utf-8"))))
+check("the check does find the hazard (an unquoted description with a colon, an @ value)",
+      len(yaml_plain_value_problems("a:\n  description: Who needs it: members\n  b: @x\n  run: |\n    echo a: b\n  c: \"q: r\"\n")) == 2)
 
 if failures:
     print(f"\ntest_doc_links: {len(failures)} FAILED: " + "; ".join(failures))

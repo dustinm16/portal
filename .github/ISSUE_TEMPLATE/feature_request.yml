@@ -6,7 +6,7 @@ body:
     id: need
     attributes:
       label: What do you want to do
-      description: The situation in your community, not only the feature. Who needs it: members, streamers, moderators, the administrator?
+      description: "The situation in your community, not only the feature. Who needs it: members, streamers, moderators, the administrator?"
     validations:
       required: true
   - type: textarea
