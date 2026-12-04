@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="robots" content="noindex, nofollow">
+    <title>The portal's own certificate authority - Open Relay Portal</title>
+    <link rel="stylesheet" href="/static/css/portal.css?v=56">
+    <script src="/static/js/theme.js?v=3"></script>
+    <style>
+        html, body { margin: 0; background: var(--bg-primary, #0d1117); color: var(--text-primary, #c9d1d9); }
+        .ca-page { max-width: 720px; margin: 6vh auto; padding: 1.5rem 1.75rem; background: var(--card-bg, #161b22);
+                   border: 1px solid var(--card-border, #30363d); border-radius: 10px; line-height: 1.55; }
+        .ca-page h1 { font-size: 1.3rem; margin: 0 0 1rem; }
+        .ca-page h2 { font-size: 1.05rem; margin: 1.5rem 0 0.5rem; }
+        .ca-page .fingerprint { font-family: monospace; word-break: break-all; padding: 0.6rem 0.8rem; border-radius: 8px;
+                                border: 1px solid var(--card-border, #30363d); background: rgba(0,0,0,0.25); }
+        .ca-page .warning { padding: 0.75rem 1rem; border-radius: 8px; border: 1px solid var(--accent-yellow, #d29922); margin: 0.75rem 0; }
+        .ca-page .muted { color: var(--text-secondary, #8b949e); font-size: 0.85rem; }
+        .ca-page .row { display: flex; gap: 0.75rem; margin-top: 1.25rem; flex-wrap: wrap; }
+        .ca-page code { font-family: monospace; }
+    </style>
+</head>
+<body>
+    <main class="ca-page" id="ca-page">
+        <h1>The portal's own certificate authority</h1>
+        <p class="muted" id="ca-loading">Loading...</p>
+    </main>
+    <script src="/static/js/ca-page.js?v=1"></script>
+</body>
+</html>

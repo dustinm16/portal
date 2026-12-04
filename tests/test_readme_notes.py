@@ -2251,11 +2251,11 @@ _ver1270 = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
 _chg1270 = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
 _top1270 = re.search(r"^## \[(\d+\.\d+\.\d+)\][^\n]*- (\d{4}-\d\d-\d\d)$", _chg1270, re.M)
 _idx1270 = (ROOT / "docs" / "upgrade-notes" / "README.md").read_text(encoding="utf-8")
-check("1.27.0: VERSION, the top CHANGELOG entry, the notes file and the index agree (1.27.0, 2026-12-04, with Breaking changes and both links)",
-      _ver1270 == "1.27.0" and _top1270 is not None and _top1270.group(1) == "1.27.0" and _top1270.group(2) == "2026-12-04"
+check("1.27.0: the CHANGELOG entry, the notes file and the index agree (2026-12-04, with Breaking changes and both links); VERSION has moved on with later releases",
+      _top1270 is not None and re.search(r"^## \[1\.27\.0\][^\n]*- 2026-12-04$", _chg1270, re.M) is not None
       and "| [1.27.0](v1.27.0.md) | 2026-12-04 | updates you can find, read and trust |" in _idx1270
-      and "(docs/upgrade-notes/v1.27.0.md)" in _chg1270.split("## [1.26.3]")[0] and "releases/tag/v1.27.0" in _chg1270.split("## [1.26.3]")[0]
-      and "Breaking changes:" in _chg1270.split("## [1.26.3]")[0] and "**v1.27.0 - updates you can find, read and trust**" in _chg1270, f"{_ver1270} {_top1270}")
+      and "(docs/upgrade-notes/v1.27.0.md)" in _chg1270.split("## [1.26.3]")[0].split("## [1.27.0]")[1] and "releases/tag/v1.27.0" in _chg1270.split("## [1.26.3]")[0]
+      and "Breaking changes:" in _chg1270.split("## [1.26.3]")[0].split("## [1.27.0]")[1] and "**v1.27.0 - updates you can find, read and trust**" in _chg1270, f"{_ver1270} {_top1270}")
 check("1.27.0: what the notes say about the code is what the code has (the pinned MediaMTX release, the User-Agent, the redirect hosts, the size limits, the modes, the removed units and the old log line)",
       all(x in _n1270_raw for x in ("`MEDIAMTX_VERSION = \"1.21.3\"`", "`User-Agent: open-relay-portal-update-check`", "100 releases, 64 KB per body, 512 KB in total", "`on_view`", "`daily`", "`off`", "`Migration skipped (non-duplicate error)`"))
       and __import__("setup").MEDIAMTX_VERSION == "1.21.3"
@@ -2276,7 +2276,7 @@ check("1.27.0: the notes say the checksum detects a corrupted or swapped archive
       and not re.search(r"end-to-end|no third part|anonymous request", _n1270_raw, re.I))
 check("1.27.0: the notes carry no emoji", not re.search("[\U0001F000-\U0001FFFF\u2600-\u27BF]", _n1270_raw))
 check("1.27.0: the upgrade-notes pending files are gone and no test or document refers to them",
-      not list((ROOT / "docs" / "upgrade-notes").glob("pending-*.md"))
+      not [p for p in (ROOT / "docs" / "upgrade-notes").glob("pending-*.md") if p.name in (("pending-updates" + ".md"), ("pending-schema" + ".md"))]
       and not any(("pending-updates" + ".md") in p.read_text(encoding="utf-8") or ("pending-schema" + ".md") in p.read_text(encoding="utf-8")
                   for p in list((ROOT / "tests").glob("*.py")) + list((ROOT / "docs").rglob("*.md")) + [ROOT / "README.md", ROOT / "CHANGELOG.md"]))
 check("1.27.0: the notes say where the old README anchors went",
@@ -2284,6 +2284,50 @@ check("1.27.0: the notes say where the old README anchors went",
 check("1.27.0: docs/API.md and /api-docs describe the schema key of the status answer",
       all("newer_release" in t_ and "migration_failures" in t_ and "failures_expected" in t_
           for t_ in ((ROOT / "docs" / "API.md").read_text(encoding="utf-8"), (ROOT / "static" / "api-docs.html").read_text(encoding="utf-8"))))
+
+# ---- 1.28.0: post-quantum certificates, a private certificate authority and an honest transport status (docs/upgrade-notes/v1.28.0.md) ----
+_n1280_path = ROOT / "docs" / "upgrade-notes" / "v1.28.0.md"
+_n1280 = _n1280_path.read_text(encoding="utf-8") if _n1280_path.is_file() else ""
+_heads1280 = re.findall(r"^## (.+)$", _n1280, re.M)
+check("1.28.0: the notes file exists, is titled 'Upgrade notes for 1.28.0' and has the In one minute, Breaking changes, Security and Going back headings, in the order an operator reads them",
+      _n1280.startswith("# Upgrade notes for 1.28.0\n") and all(h in _heads1280 for h in ("In one minute", "Breaking changes", "What changes", "Security", "What to do", "What was measured, and what was not", "Going back to 1.27.0"))
+      and _heads1280[:2] == ["In one minute", "Breaking changes"], str(_heads1280))
+_static1280 = dict(re.findall(r"`([a-z-]+\.js)` v(\d+)", _n1280.split("**Static files in this release.**")[-1].split("\n")[0]))
+_html1280 = {p.name: p.read_text(encoding="utf-8") for p in (ROOT / "static").glob("*.html")}
+check("1.28.0: the static file versions the notes name are the ones loaded (transport-admin.js by admin.html, ca-page.js by ca.html)",
+      set(_static1280) == {"transport-admin.js", "ca-page.js"}
+      and f"/static/js/transport-admin.js?v={_static1280['transport-admin.js']}" in _html1280["admin.html"]
+      and f"/static/js/ca-page.js?v={_static1280['ca-page.js']}" in _html1280["ca.html"], str(_static1280))
+_ver1280 = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
+_chg1280 = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+_top1280 = re.search(r"^## \[(\d+\.\d+\.\d+)\][^\n]*- (\d{4}-\d\d-\d\d)$", _chg1280, re.M)
+_idx1280 = (ROOT / "docs" / "upgrade-notes" / "README.md").read_text(encoding="utf-8")
+_entry1280 = _chg1280.split("## [1.28.0]")[1].split("## [1.27.0]")[0] if "## [1.28.0]" in _chg1280 else ""
+check("1.28.0: VERSION, the top CHANGELOG entry, the notes file and the index agree (1.28.0, 2026-12-04, Breaking changes and both links)",
+      _ver1280 == "1.28.0" and _top1280 is not None and _top1280.group(1) == "1.28.0" and _top1280.group(2) == "2026-12-04"
+      and "| [1.28.0](v1.28.0.md) | 2026-12-04 | post-quantum certificates, a private certificate authority and an honest transport status |" in _idx1280
+      and "(docs/upgrade-notes/v1.28.0.md)" in _entry1280 and "releases/tag/v1.28.0" in _entry1280 and "Breaking changes:" in _entry1280
+      and "**v1.28.0 - post-quantum certificates, a private certificate authority and an honest transport status**" in _entry1280, f"{_ver1280} {_top1280}")
+check("1.28.0: the README lists the 1.28.0 notes first among the five newest, and describes transport security, the certificate files and rollback",
+      "- [Upgrade notes for 1.28.0](docs/upgrade-notes/v1.28.0.md)\n- [Upgrade notes for 1.27.0]" in _readme_now
+      and "**Transport security (1.28.0)**" in _readme_now and "### Certificates and Transport Security" in _readme_now
+      and "**Certificates and rollback (1.28.0).**" in _readme_now and "data/ca/" in _readme_now and "`server.py check-tls`" in _readme_now)
+check("1.28.0: the README carries the trust warning word for word where it mentions the private root, and no claim that the portal is safe against quantum computers",
+      __import__("cert_manager").ROOT_TRUST_WARNING in _readme_now and not re.search(r"quantum[- ](safe|proof|resistant)", _readme_now + _n1280, re.I))
+check("1.28.0: no pending notes file is left, and nothing refers to the old pending file names",
+      not list((ROOT / "docs" / "upgrade-notes").glob("pending-*.md"))
+      and not any(n in p.read_text(encoding="utf-8") for n in ("pending-certs.md", "pending-tls.md", "pending-1.28.0.md")
+                  for p in list((ROOT / "docs").rglob("*.md")) + [ROOT / "README.md", ROOT / "CHANGELOG.md"]))
+check("1.28.0: the notes say Chromium 156 was measured trusting the chain with the root installed, and keep Firefox, Safari and phones as not measured",
+      "trusted the dual chain from the private CA for both host names" in _n1280 and "ERR_CERT_AUTHORITY_INVALID" in _n1280
+      and "Firefox, Safari and real phones" in _n1280.split("What was not measured")[1] and "Cloudflare to the origin" in _n1280 and "A production host on OpenSSL 3.5 or newer" in _n1280
+      and "MediaMTX with a CA-issued pair in production" in _n1280)
+check("1.28.0: the notes carry no emoji", not re.search("[\U0001F000-\U0001FFFF\u2600-\u27BF]", _n1280))
+check("1.28.0: what the notes say about the code is what the code has (the lock file, the 64 KiB bound, the typed word, the superadmin-only audit actions, the two-part wildcard)",
+      ".env.lock" in _n1280 and (ROOT / ".gitignore").read_text(encoding="utf-8").count(".env.*") >= 1
+      and __import__("cert_manager").CA_FILE_MAX_BYTES == 64 * 1024 and "at most 64 KiB" in _n1280
+      and "the typed word `replace`" in _n1280 and "certificate.server_issued" in _n1280
+      and {"certificate.ca_created", "certificate.server_issued"} <= set(__import__("server").SUPERADMIN_ONLY_AUDIT_ACTIONS))
 
 if failures:
     print(f"\ntest_readme_notes: {len(failures)} FAILED: " + "; ".join(failures))

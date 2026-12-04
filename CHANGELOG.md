@@ -4,6 +4,20 @@ All notable changes to Open Relay Portal are listed here, newest first, in the s
 
 ## Unreleased
 
+## [1.28.0](https://github.com/dustinm16/portal/releases/tag/v1.28.0) - 2026-12-04
+
+**v1.28.0 - post-quantum certificates, a private certificate authority and an honest transport status**
+
+- Every certificate is loaded into a throwaway TLS context of the running Python before it is used (upload, self-signed, Let's Encrypt, Apply, `setup`, `make-cert --install`); a pair the service could not load, an encrypted key or a chain browsers cannot take is refused with a reason and nothing is written. New self-signed certificates are ECDSA P-256 (RSA 4096 stays selectable).
+- A small private certificate authority (`POST /api/certs/ca`, `server.py make-cert --ca`) in `data/ca`, and a signed-in page `/ca` for members: fingerprint, the trust warning, generic install and remove steps, the download. New pairs live under `data/certs`, which every release's rollback keeps.
+- A post-quantum signature (ML-DSA) certificate can be served as an additional chain (`SSL_PQ_CERT`, `SSL_PQ_KEY`) next to the classical one, only when both leaves come from the portal's own CA, cover the same names and the runtime can load it; otherwise it is skipped with one warning. It is never the only certificate.
+- Admin > Settings > Transport security, `GET /api/admin/transport` and `server.py check-tls` report the Python and OpenSSL, whether the hybrid post-quantum key exchange (X25519MLKEM768) is offered (measured by a handshake where the Python can name the group, from the library version otherwise), the certificates, outbound SSH, MediaMTX, and what this release does not change. A guarded superadmin action issues the server's certificate from the private CA; it never restarts.
+- Security: the certificate routes and `PUT /api/settings/hostname` were open to any credential with the `admin` scope and now need a superadmin; a certificate the server could not load could be written to `.env` and stopped the service at the next start; the `.env` writer could be made to add or change lines; a rollback could remove certificate files.
+
+Breaking changes: the certificate routes and the hostname route need a superadmin whose credential carries admin power; new self-signed certificates are ECDSA P-256; certificates the portal makes have a new profile; ML-DSA, Ed25519 and Ed448 are refused as the server's main certificate; chains over 10 certificates or 100 KiB are refused; new certificate files live under `data/` and a rollback to 1.27.0 keeps them; `.env` values with control characters are refused; `generate_self_signed_cert` does not replace a pair unless asked; host names are checked more strictly (63-character parts, no leading or trailing hyphen, `*.org`); `make-cert --ca` leaves carry `STREAM_HOSTNAME`; the two certificate audit rows are visible to a superadmin only; a lock file `.env.lock` appears next to `.env`.
+
+[Upgrade notes](docs/upgrade-notes/v1.28.0.md) | [GitHub release](https://github.com/dustinm16/portal/releases/tag/v1.28.0)
+
 ## [1.27.0](https://github.com/dustinm16/portal/releases/tag/v1.27.0) - 2026-12-04
 
 **v1.27.0 - updates you can find, read and trust**

@@ -1114,6 +1114,11 @@ def _format_size(size_bytes: int) -> str:
 # a snapshot: the live database (copied through the SQLite backup API instead),
 # its write-ahead-log side files, and the stray manual backup copy.
 _SNAPSHOT_DB_SKIP = {"portal.db", "portal.db-wal", "portal.db-shm", "portal.db.backup"}
+# What 1.28.0 creates for certificates lives under data/ (the private CA in data/ca, pairs in data/certs): every
+# release's rollback keeps data/, and a new snapshot does not copy these two folders (they hold private keys).
+# certs/ itself is copied into snapshots as it always was.
+def _snapshot_state_dirs() -> set:
+    return {os.path.abspath(str(PORTAL_DIR / "data" / "ca")), os.path.abspath(str(PORTAL_DIR / "data" / "certs"))}
 _SNAPSHOT_DB_NAME = "portal.db"
 
 
@@ -1326,7 +1331,7 @@ async def create_snapshot(reason: str = "manual", db_path: Optional[str] = None)
             logger.info("Git stash created for snapshot %s", snap_id)
 
     # Copy files excluding certain dirs/files
-    vod_dirs = set(_preserved_state_dirs())
+    vod_dirs = set(_preserved_state_dirs()) | _snapshot_state_dirs()
 
     def _ignore(src, names):
         ignored = set()
@@ -1836,8 +1841,10 @@ async def start_apply(component: str, version: Optional[str] = None) -> str:
 # Rollback
 # ---------------------------------------------------------------------------
 
-# Database, .env and other state are never restored from a snapshot.
-_ROLLBACK_PRESERVE_DIRS = {"venv", "backups", ".git", "data", "__pycache__"}
+# Database, .env and other state are never restored from a snapshot. certs/ is state: the live certificates (and
+# any pair .env points at) stay as they are; the copy of certs/ a snapshot holds is not restored. A release before
+# 1.28.0 does restore certs/ from the snapshot, which is why new key material lives under data/ (kept by every release).
+_ROLLBACK_PRESERVE_DIRS = {"venv", "backups", ".git", "data", "__pycache__", "certs"}
 _ROLLBACK_PRESERVE_FILES = {".env", "portal.db", "portal.db-shm", "portal.db-wal", "portal.db.backup"}
 
 

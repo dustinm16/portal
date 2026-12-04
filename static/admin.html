@@ -1708,6 +1708,7 @@
                             Certificate Management
                         </h3>
                         <div class="cert-actions">
+                            <p id="cert-role-note" style="display:none;font-size:0.8rem;color:var(--text-muted);margin:0 0 0.75rem;">Uploading, generating, requesting and applying a certificate are for a superadmin. You can read this card; the buttons are off for your account.</p>
                             <div style="display:flex; gap:0.5rem; margin-bottom:1rem; flex-wrap: wrap;">
                                 <button class="range-btn active" id="cert-tab-upload" onclick="showCertMethod('upload')">Upload Custom</button>
                                 <button class="range-btn" id="cert-tab-selfsigned" onclick="showCertMethod('selfsigned')">Self-Signed</button>
@@ -1735,7 +1736,7 @@
                                             Key file: <input type="file" id="key-file-input" accept=".pem,.key" style="font-size:0.75rem; max-width:150px;">
                                         </label>
                                     </div>
-                                    <button class="btn btn-primary" onclick="uploadCert()">Upload Certificate</button>
+                                    <button class="btn btn-primary" data-cert-write onclick="uploadCert()">Upload Certificate</button>
                                 </div>
                             </div>
 
@@ -1756,7 +1757,15 @@
                                         <input type="number" id="selfsigned-days" value="365" min="30" max="3650"
                                             style="width:120px; background:rgba(0,0,0,0.3); border:1px solid var(--card-border); border-radius:6px; color:var(--text-primary); padding:0.5rem;">
                                     </div>
-                                    <button class="btn btn-primary" onclick="generateSelfSigned()">Generate Self-Signed Certificate</button>
+                                    <div>
+                                        <label for="selfsigned-keytype" style="display:block; font-size:0.8rem; color:var(--text-secondary); margin-bottom:0.25rem;">Key type</label>
+                                        <select id="selfsigned-keytype"
+                                            style="background:rgba(0,0,0,0.3); border:1px solid var(--card-border); border-radius:6px; color:var(--text-primary); padding:0.5rem;">
+                                            <option value="ecdsa-p256" selected>ECDSA P-256 (default)</option>
+                                            <option value="rsa-4096">RSA 4096 (slow to make; for clients that only know RSA)</option>
+                                        </select>
+                                    </div>
+                                    <button class="btn btn-primary" data-cert-write onclick="generateSelfSigned()">Generate Self-Signed Certificate</button>
                                 </div>
                             </div>
 
@@ -1776,7 +1785,7 @@
                                         <input type="email" id="le-email" placeholder="admin@example.com"
                                             style="width:100%; background:rgba(0,0,0,0.3); border:1px solid var(--card-border); border-radius:6px; color:var(--text-primary); padding:0.5rem; box-sizing:border-box;">
                                     </div>
-                                    <button class="btn btn-primary" onclick="requestLetsEncrypt()">Request Certificate</button>
+                                    <button class="btn btn-primary" data-cert-write onclick="requestLetsEncrypt()">Request Certificate</button>
                                     <div id="le-status"></div>
                                 </div>
                             </div>
@@ -1786,11 +1795,25 @@
                                 <p style="color:var(--accent-yellow); font-size:0.8rem; margin-bottom:0.75rem; margin-top:0;">
                                     New certificate staged. Apply to restart the server with the new certificate.
                                 </p>
-                                <button class="btn btn-primary" onclick="applyCerts()" style="background:var(--accent-green);">
+                                <button class="btn btn-primary" data-cert-write onclick="applyCerts()" style="background:var(--accent-green);">
                                     Apply &amp; Restart Server
                                 </button>
                             </div>
                         </div>
+                    </div>
+
+                    <!-- Transport Security Card (static/js/transport-admin.js builds its content) -->
+                    <div class="admin-card" id="transport-card">
+                        <h3>
+                            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" />
+                            </svg>
+                            Transport security
+                        </h3>
+                        <p style="color:var(--text-secondary); font-size:0.8125rem; margin:0 0 0.5rem;">What this server does for the connection between a browser and the portal. Each row says whether it was measured by a handshake or read from the library version. This page makes no claim that the portal as a whole holds up against quantum computers.</p>
+                        <p style="color:var(--text-secondary); font-size:0.8125rem; margin:0 0 0.75rem;">A post-quantum signature (ML-DSA) certificate proves which server you reached while the connection is being made. It does not protect traffic that someone records today to decrypt later: that is the job of the key exchange (X25519MLKEM768), a separate thing. Public certificate authorities do not issue ML-DSA certificates, so it is only for members who install the portal's root.</p>
+                        <div id="transport-info"><div class="loading"><div class="spinner"></div> Loading...</div></div>
+                        <div id="transport-issue" style="margin-top:1.25rem; padding-top:1rem; border-top:1px solid var(--card-border);"></div>
                     </div>
 
                     <!-- Server Settings Card -->
@@ -2634,6 +2657,8 @@
     <script src="/static/js/block-ref-admin.js?v=1"></script>
     <script src="/static/js/rbrowser-admin.js?v=1"></script>
     <script src="/static/js/schema-admin.js?v=1"></script>
+    <script src="/static/js/cert-admin.js?v=1"></script>
+    <script src="/static/js/transport-admin.js?v=1"></script>
     <script>
         // Tab switching
         function showTab(tabName, evt) {
@@ -5648,7 +5673,7 @@
         // =====================================================
 
         async function loadSettingsTab() {
-            await Promise.all([loadCertInfo(), loadServerSettings(), loadFeaturePermissions(), loadRetentionConfig(), loadBackups(), loadNeverBan(), loadLoginBan(), loadProxyLimit(), loadCfRanges(), loadPushAdmin()]);
+            await Promise.all([loadCertInfo(), loadTransport(), loadServerSettings(), loadFeaturePermissions(), loadRetentionConfig(), loadBackups(), loadNeverBan(), loadLoginBan(), loadProxyLimit(), loadCfRanges(), loadPushAdmin()]);
         }
 
         // Web push settings (superadmin): the switch, the extra push-service hosts, a device count, a test push
@@ -5710,6 +5735,13 @@
             if (!results.length) { pushAdminSay('You have no subscribed device. Turn on "Phone notifications" in your user settings first.', true); return; }
             const sent = results.filter(r => r.outcome === 'sent').length;
             pushAdminSay(sent + ' of ' + results.length + ' devices accepted the test push.', sent === 0);
+        }
+
+        async function loadTransport() {
+            const info = document.getElementById('transport-info');
+            const iss = document.getElementById('transport-issue');
+            if (!info || !iss || !window.TransportAdmin) return;
+            await TransportAdmin.load(info, iss, { fetch: (u, o) => Portal.fetch(u, o), toast: (m, k) => Portal.toast(m, k), doc: document });
         }
 
         async function loadCertInfo() {
@@ -5793,11 +5825,9 @@
                         <span class="stat-label">Fingerprint</span>
                         <span class="stat-value" style="font-size:0.6rem; word-break:break-all; text-align:right; max-width:60%;">${escapeHtml(info.fingerprint_sha256)}</span>
                     </div>
-                    <div class="stat-row" style="border-bottom:none;">
-                        <span class="stat-label">Key Type</span>
-                        <span class="stat-value">${escapeHtml(info.key_type)}</span>
-                    </div>
                 `;
+                CertAdmin.renderExtra(el, info);
+                CertAdmin.setWriteAccess(document, info.can_change !== false);
 
                 // Show/hide expiry warning and hostname coverage warning
                 const warningEl = document.getElementById('cert-expiry-warning');
@@ -6002,7 +6032,7 @@
                 const resp = await Portal.fetch('/api/certs/self-signed', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ hostname, validity_days: days })
+                    body: JSON.stringify(CertAdmin.selfSignedBody(hostname, days, document.getElementById('selfsigned-keytype').value))
                 });
                 const data = await resp.json();
                 if (resp.ok) {
@@ -6049,22 +6079,13 @@
         }
 
         async function applyCerts() {
-            if (!confirm('This will restart the server to apply the new certificate. All active connections will be briefly interrupted. Continue?')) {
-                return;
-            }
-
-            try {
-                await Portal.fetch('/api/certs/apply', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: '{}'
-                });
-                Portal.toast('Server restarting... Page will reload in 5 seconds.', 'success');
-            } catch (e) {
-                // Expected — server is restarting
-                Portal.toast('Server restarting... Page will reload in 5 seconds.', 'success');
-            }
-            setTimeout(() => window.location.reload(), 5000);
+            await CertAdmin.apply({
+                confirm: (m) => confirm(m),
+                fetch: (u, o) => Portal.fetch(u, o),
+                toast: (m, k) => Portal.toast(m, k),
+                later: (fn, ms) => setTimeout(fn, ms),
+                reload: () => window.location.reload()
+            });
         }
 
         async function updateHostname() {
@@ -7986,7 +8007,7 @@
             '2fa_disable_failed', 'api_key_created', 'api_key_revoked', 'api_key_deleted', 'api_key_ip_denied', 'password_changed',
             'password_change_failed', 'password_reset', 'user_created', 'user_deleted', 'role_changed',
             'invite_created', 'invite_deactivated', 'ip_blocked', 'ip_unblocked', 'probe_block',
-            'never_ban_changed', 'login_ban_changed', 'proxy_limit_changed', 'cf_ranges_refreshed', 'cf_ranges_reset', 'cf_ranges_approved', 'cf_ranges_dismissed', 'cf_refresh_toggled', 'update_check_mode_changed', 'security_retention_changed', 'security_events_pruned', 'rate_limited', 'host_key_accepted', 'security_log_export', 'webhook_allow_private', 'login_failed_burst', 'cert_expiring', 'cert_renewal_failed', 'push_key_reset', 'maintenance_changed',
+            'never_ban_changed', 'login_ban_changed', 'proxy_limit_changed', 'cf_ranges_refreshed', 'cf_ranges_reset', 'cf_ranges_approved', 'cf_ranges_dismissed', 'cf_refresh_toggled', 'update_check_mode_changed', 'security_retention_changed', 'security_events_pruned', 'rate_limited', 'host_key_accepted', 'security_log_export', 'webhook_allow_private', 'login_failed_burst', 'cert_expiring', 'cert_renewal_failed', 'push_key_reset', 'maintenance_changed', 'ca_created', 'server_certificate_issued',
             'rbrowser_settings_changed', 'rbrowser_preflight_failed', 'rbrowser_listener_found', 'rbrowser_socket_mismatch', 'rbrowser_display_mismatch', 'rbrowser_protocol_violation', 'rbrowser_traffic_limit'
         ];
         let auditView = 'audit';

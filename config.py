@@ -31,6 +31,11 @@ class Config:
         "SSL_KEY", f"/etc/letsencrypt/live/{os.getenv('HOSTNAME', 'localhost')}/privkey.pem"
     )
 
+    # An ADDITIONAL post-quantum signature (ML-DSA) chain, served next to the one above only when tls_context decides
+    # it is safe. Not read by anything else (a test pins that); older releases never read these keys.
+    SSL_PQ_CERT: str = os.getenv("SSL_PQ_CERT", "")
+    SSL_PQ_KEY: str = os.getenv("SSL_PQ_KEY", "")
+
     # Database
     DATABASE_PATH: str = os.getenv(
         "DATABASE_PATH", str(Path(__file__).parent / "portal.db")
@@ -140,7 +145,11 @@ class Config:
 
     # Certificate Management
     CERT_METHOD: str = os.getenv("CERT_METHOD", "")  # letsencrypt, selfsigned, custom
-    CERTS_DIR: str = str(Path(__file__).parent / "certs")
+    CERTS_DIR: str = str(Path(__file__).parent / "certs")   # certificates that were here before 1.28.0 (kept where they are)
+    # What 1.28.0 creates (the private CA, uploaded and generated pairs, make-cert output) lives under data/: every
+    # release's rollback keeps data/ as it is, and new snapshots do not copy these two folders.
+    DATA_CERTS_DIR: str = str(Path(__file__).parent / "data" / "certs")
+    CA_DIR: str = str(Path(__file__).parent / "data" / "ca")
 
     # File Manager
     FILE_MANAGER_ROOT: str = os.getenv("FILE_MANAGER_ROOT", "/")

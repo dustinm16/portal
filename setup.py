@@ -11,6 +11,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 # Project root directory (where this file lives)
@@ -92,62 +93,7 @@ def run_setup_wizard() -> None:
     print("Without a valid certificate, the server will not start")
     print("and browsers will show 'page took too long to respond'.\n")
 
-    # Check for existing valid certs
-    existing_cert = existing_config.get("SSL_CERT", "")
-    existing_key = existing_config.get("SSL_KEY", "")
-    if existing_cert and existing_key and Path(existing_cert).exists() and Path(existing_key).exists():
-        print(f"  Existing certificate: {existing_cert}")
-        cert_info = _get_cert_summary(existing_cert)
-        if cert_info:
-            print(f"  {cert_info}")
-        keep_cert = _prompt_yes_no("Keep existing certificate?", default_yes=True)
-        if keep_cert:
-            config["SSL_CERT"] = existing_cert
-            config["SSL_KEY"] = existing_key
-            config["CERT_METHOD"] = existing_config.get("CERT_METHOD", "custom")
-            if existing_config.get("CERT_EMAIL"):
-                config["CERT_EMAIL"] = existing_config["CERT_EMAIL"]
-        else:
-            cert_path, key_path, cert_method = _setup_ssl(hostname, existing_config)
-            config["SSL_CERT"] = cert_path
-            config["SSL_KEY"] = key_path
-            config["CERT_METHOD"] = cert_method
-    else:
-        if existing_cert and not Path(existing_cert).exists():
-            print(f"  WARNING: Configured certificate not found: {existing_cert}")
-            print("  This is why the server fails to start.\n")
-
-        # On fresh install, auto-generate self-signed cert to ensure server starts
-        is_fresh = not existing_config
-        if is_fresh:
-            print("  Auto-generating self-signed certificate for initial setup...")
-            print("  (You can switch to Let's Encrypt or custom cert later)\n")
-            cert_path, key_path, cert_method = _auto_generate_selfsigned(hostname)
-            if cert_path:
-                config["SSL_CERT"] = cert_path
-                config["SSL_KEY"] = key_path
-                config["CERT_METHOD"] = cert_method
-                # Offer to upgrade
-                upgrade = _prompt_yes_no(
-                    "Would you like to configure a different certificate instead?",
-                    default_yes=False,
-                )
-                if upgrade:
-                    cert_path, key_path, cert_method = _setup_ssl(hostname, existing_config)
-                    config["SSL_CERT"] = cert_path
-                    config["SSL_KEY"] = key_path
-                    config["CERT_METHOD"] = cert_method
-            else:
-                # Auto-gen failed, fall through to interactive
-                cert_path, key_path, cert_method = _setup_ssl(hostname, existing_config)
-                config["SSL_CERT"] = cert_path
-                config["SSL_KEY"] = key_path
-                config["CERT_METHOD"] = cert_method
-        else:
-            cert_path, key_path, cert_method = _setup_ssl(hostname, existing_config)
-            config["SSL_CERT"] = cert_path
-            config["SSL_KEY"] = key_path
-            config["CERT_METHOD"] = cert_method
+    _setup_certificate_step(config, existing_config, hostname)
 
     # --- Step 4: JWT Secret ---
     print()
@@ -320,6 +266,164 @@ def _check_port_available(port: int) -> bool:
         return False
 
 
+def _setup_certificate_step(config: dict, existing_config: dict, hostname: str) -> None:
+    """Step 3 of the wizard: keep, generate or ask for the TLS certificate; sets SSL_CERT, SSL_KEY and CERT_METHOD
+    in config. Nothing is kept or accepted that this server's TLS library cannot use as its main certificate."""
+    # Check for existing valid certs
+    existing_cert = existing_config.get("SSL_CERT", "")
+    existing_key = existing_config.get("SSL_KEY", "")
+    if existing_cert and existing_key and Path(existing_cert).exists() and Path(existing_key).exists():
+        print(f"  Existing certificate: {existing_cert}")
+        cert_info = _get_cert_summary(existing_cert)
+        if cert_info:
+            print(f"  {cert_info}")
+        loads, why = _can_load_pair(existing_cert, existing_key)
+        if loads:
+            keep_cert = _prompt_yes_no("Keep existing certificate?", default_yes=True)
+        else:
+            print(f"  This certificate cannot be used by this server: {why}")
+            print("  Keeping it would stop the server from starting. Choose another certificate below.\n")
+            keep_cert = False
+        if keep_cert:
+            config["SSL_CERT"] = existing_cert
+            config["SSL_KEY"] = existing_key
+            config["CERT_METHOD"] = existing_config.get("CERT_METHOD", "custom")
+            if existing_config.get("CERT_EMAIL"):
+                config["CERT_EMAIL"] = existing_config["CERT_EMAIL"]
+        else:
+            cert_path, key_path, cert_method = _setup_ssl(hostname, existing_config)
+            config["SSL_CERT"] = cert_path
+            config["SSL_KEY"] = key_path
+            config["CERT_METHOD"] = cert_method
+    else:
+        if existing_cert and not Path(existing_cert).exists():
+            print(f"  WARNING: Configured certificate not found: {existing_cert}")
+            print("  This is why the server fails to start.\n")
+
+        # On fresh install, auto-generate self-signed cert to ensure server starts
+        is_fresh = not existing_config
+        if is_fresh:
+            print("  Auto-generating self-signed certificate for initial setup...")
+            print("  (You can switch to Let's Encrypt or custom cert later)\n")
+            cert_path, key_path, cert_method = _auto_generate_selfsigned(hostname)
+            if cert_path:
+                config["SSL_CERT"] = cert_path
+                config["SSL_KEY"] = key_path
+                config["CERT_METHOD"] = cert_method
+                # Offer to upgrade
+                upgrade = _prompt_yes_no(
+                    "Would you like to configure a different certificate instead?",
+                    default_yes=False,
+                )
+                if upgrade:
+                    cert_path, key_path, cert_method = _setup_ssl(hostname, existing_config)
+                    config["SSL_CERT"] = cert_path
+                    config["SSL_KEY"] = key_path
+                    config["CERT_METHOD"] = cert_method
+            else:
+                # Auto-gen failed, fall through to interactive
+                cert_path, key_path, cert_method = _setup_ssl(hostname, existing_config)
+                config["SSL_CERT"] = cert_path
+                config["SSL_KEY"] = key_path
+                config["CERT_METHOD"] = cert_method
+        else:
+            cert_path, key_path, cert_method = _setup_ssl(hostname, existing_config)
+            config["SSL_CERT"] = cert_path
+            config["SSL_KEY"] = key_path
+            config["CERT_METHOD"] = cert_method
+
+
+def _can_load_pair(cert_path: str, key_path: str) -> tuple[bool, str]:
+    """May this pair be the server's certificate? Uses cert_manager.check_installable (the one rule every install
+    path shares: this Python's TLS library loads it, chain size, no ML-DSA or Ed25519 as the main certificate).
+    Without the cryptography library only the load itself can be tested with the ssl module. Returns (ok, reason)."""
+    try:
+        import cert_manager
+    except ImportError:
+        import ssl
+
+        def _no_passphrase():
+            raise ValueError("the private key is protected by a passphrase")
+        try:
+            ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(cert_path, key_path, password=_no_passphrase)
+            return True, ""
+        except Exception as e:
+            return False, f"{type(e).__name__}: {e}"
+    try:
+        cert_manager.check_installable(cert_path, key_path)
+        return True, ""
+    except cert_manager.CertRefused as e:
+        return False, e.reason
+    except Exception as e:      # fail closed
+        return False, f"could not check the certificate ({type(e).__name__})"
+
+
+def _pair_covers_host(cert_path: str, hostname: str) -> bool:
+    """Does the certificate name this host (a DNS name, a wildcard or an address among its SANs)?"""
+    try:
+        import cert_manager
+        sans = [x.lower() for x in cert_manager.get_cert_info(cert_path)["sans"]]
+    except Exception:
+        return False
+    host = hostname.strip().lower()
+    return host in sans or any(x.startswith("*.") and host.endswith(x[1:]) and host.count(".") == x.count(".") for x in sans)
+
+
+def _new_certs_dir() -> str:
+    """Where this release makes new certificates: data/certs (every release's rollback keeps data/). A pair already
+    in certs/ stays where it is and keeps working."""
+    return str(PROJECT_DIR / "data" / "certs")
+
+
+def _mkdir_private(path) -> None:
+    """Make the folder and any missing parent with mode 0700 whatever the umask."""
+    missing, p = [], Path(path)
+    while not p.exists() and p != p.parent:
+        missing.append(p)
+        p = p.parent
+    for q in reversed(missing):
+        try:
+            os.mkdir(str(q), 0o700)
+        except FileExistsError:
+            continue
+        os.chmod(str(q), 0o700)
+
+
+def _openssl_selfsigned_pair(hostname: str, certs_dir: str) -> tuple[str, str, str]:
+    """Make an RSA 4096 self-signed pair with the openssl command, without touching certs/selfsigned_* until the
+    pair has been made and loaded into this Python's TLS library. Returns (cert_path, key_path, "") or
+    ("", "", problem). The old files stay as they were when it fails."""
+    _mkdir_private(certs_dir)
+    stage = tempfile.mkdtemp(prefix=".stage-", dir=certs_dir)
+    try:
+        os.chmod(stage, 0o700)
+        staged_cert, staged_key = str(Path(stage) / "c.pem"), str(Path(stage) / "k.pem")
+        result = subprocess.run(
+            [
+                "openssl", "req", "-x509", "-newkey", "rsa:4096",
+                "-keyout", staged_key, "-out", staged_cert,
+                "-sha256", "-days", "365", "-nodes",
+                "-subj", f"/CN={hostname}/O=Open Relay Portal/OU=Self-Signed",
+                "-addext", f"subjectAltName=DNS:{hostname},DNS:localhost,IP:127.0.0.1",
+            ],
+            capture_output=True, text=True,
+        )
+        if result.returncode != 0 or not Path(staged_cert).exists() or not Path(staged_key).exists():
+            return "", "", result.stderr.strip() or "no certificate was made"
+        os.chmod(staged_key, 0o600)
+        os.chmod(staged_cert, 0o644)
+        loads, why = _can_load_pair(staged_cert, staged_key)
+        if not loads:
+            return "", "", f"openssl made a certificate this server cannot use: {why}"
+        cert_path = str(Path(certs_dir) / "selfsigned_cert.pem")
+        key_path = str(Path(certs_dir) / "selfsigned_key.pem")
+        os.replace(staged_key, key_path)
+        os.replace(staged_cert, cert_path)
+        return cert_path, key_path, ""
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+
+
 def _get_cert_summary(cert_path: str) -> str:
     """Get a one-line summary of a certificate, or empty string on error."""
     try:
@@ -341,14 +445,21 @@ def _auto_generate_selfsigned(hostname: str) -> tuple[str, str, str]:
     Tries cert_manager first, then openssl CLI as fallback.
     Returns (cert_path, key_path, "selfsigned") or ("", "", "") on failure.
     """
-    certs_dir = str(PROJECT_DIR / "certs")
+    certs_dir = _new_certs_dir()
 
     # Try cert_manager (Python cryptography library)
     if _check_cryptography_available():
         try:
             import cert_manager
+            for folder in (certs_dir, str(PROJECT_DIR / "certs")):      # the new place, then where earlier releases put it
+                existing_cert = str(Path(folder) / "selfsigned_cert.pem")
+                existing_key = str(Path(folder) / "selfsigned_key.pem")
+                if (Path(existing_cert).exists() and Path(existing_key).exists()
+                        and _can_load_pair(existing_cert, existing_key)[0] and _pair_covers_host(existing_cert, hostname)):
+                    print(f"  Using the self-signed certificate already in {folder} (it covers this host name).")
+                    return existing_cert, existing_key, "selfsigned"
             cert_path, key_path = cert_manager.generate_self_signed_cert(
-                hostname, certs_dir, validity_days=365
+                hostname, certs_dir, validity_days=365, overwrite=True, require_loadable=True
             )
             if Path(cert_path).exists() and Path(key_path).exists():
                 print(f"  Certificate: {cert_path}")
@@ -364,23 +475,8 @@ def _auto_generate_selfsigned(hostname: str) -> tuple[str, str, str]:
     # Fallback: openssl CLI
     if shutil.which("openssl"):
         try:
-            Path(certs_dir).mkdir(parents=True, exist_ok=True)
-            cert_path = str(Path(certs_dir) / "selfsigned_cert.pem")
-            key_path = str(Path(certs_dir) / "selfsigned_key.pem")
-
-            result = subprocess.run(
-                [
-                    "openssl", "req", "-x509", "-newkey", "rsa:4096",
-                    "-keyout", key_path, "-out", cert_path,
-                    "-sha256", "-days", "365", "-nodes",
-                    "-subj", f"/CN={hostname}/O=Open Relay Portal/OU=Self-Signed",
-                    "-addext", f"subjectAltName=DNS:{hostname},DNS:localhost,IP:127.0.0.1",
-                ],
-                capture_output=True, text=True,
-            )
-            if result.returncode == 0 and Path(cert_path).exists():
-                os.chmod(key_path, 0o600)
-                os.chmod(cert_path, 0o644)
+            cert_path, key_path, problem = _openssl_selfsigned_pair(hostname, certs_dir)
+            if cert_path:
                 print(f"  Certificate: {cert_path}")
                 print(f"  Private key: {key_path}")
                 print()
@@ -389,7 +485,7 @@ def _auto_generate_selfsigned(hostname: str) -> tuple[str, str, str]:
                 print("  For production, switch to Let's Encrypt via Admin Panel.\n")
                 return cert_path, key_path, "selfsigned"
             else:
-                print(f"  openssl failed: {result.stderr.strip()}")
+                print(f"  openssl failed: {problem}")
         except Exception as e:
             print(f"  openssl failed: {e}")
 
@@ -436,7 +532,7 @@ def _install_cryptography() -> bool:
 
 def _setup_ssl(hostname: str, existing_config: dict) -> tuple[str, str, str]:
     """Set up SSL based on user's choice. Returns (cert_path, key_path, method)."""
-    certs_dir = str(PROJECT_DIR / "certs")
+    certs_dir = _new_certs_dir()
 
     print("  How would you like to handle TLS certificates?\n")
     ssl_choice = _prompt_choice(
@@ -478,7 +574,7 @@ def _setup_ssl_selfsigned(
     try:
         import cert_manager
         cert_path, key_path = cert_manager.generate_self_signed_cert(
-            hostname, certs_dir, validity_days=365
+            hostname, certs_dir, validity_days=365, overwrite=True, require_loadable=True
         )
         # Verify the files were actually created
         if not Path(cert_path).exists() or not Path(key_path).exists():
@@ -510,33 +606,10 @@ def _setup_ssl_selfsigned_openssl(
         print("  Setup cannot continue without TLS certificates.")
         sys.exit(1)
 
-    Path(certs_dir).mkdir(parents=True, exist_ok=True)
-    cert_path = str(Path(certs_dir) / "selfsigned_cert.pem")
-    key_path = str(Path(certs_dir) / "selfsigned_key.pem")
-
-    # Generate with openssl
-    result = subprocess.run(
-        [
-            "openssl", "req", "-x509", "-newkey", "rsa:4096",
-            "-keyout", key_path, "-out", cert_path,
-            "-sha256", "-days", "365", "-nodes",
-            "-subj", f"/CN={hostname}/O=Open Relay Portal/OU=Self-Signed",
-            "-addext", f"subjectAltName=DNS:{hostname},DNS:localhost,IP:127.0.0.1",
-        ],
-        capture_output=True, text=True,
-    )
-
-    if result.returncode != 0:
-        print(f"  ERROR: openssl failed: {result.stderr.strip()}")
+    cert_path, key_path, problem = _openssl_selfsigned_pair(hostname, certs_dir)
+    if not cert_path:
+        print(f"  ERROR: openssl failed: {problem}")
         print("  Setup cannot continue without TLS certificates.")
-        sys.exit(1)
-
-    os.chmod(key_path, 0o600)
-    os.chmod(cert_path, 0o644)
-
-    # Verify files exist
-    if not Path(cert_path).exists() or not Path(key_path).exists():
-        print("  ERROR: Certificate files were not created.")
         sys.exit(1)
 
     print(f"  Certificate: {cert_path}")
@@ -621,6 +694,12 @@ def _setup_ssl_letsencrypt(
                     print("  Falling back to self-signed.")
                     return _setup_ssl_selfsigned(hostname, certs_dir, existing_config)
 
+            loads, why = _can_load_pair(cert_path, key_path)
+            if not loads:
+                print(f"  The certificate was issued, but this server cannot use it: {why}")
+                print("  Falling back to self-signed.")
+                return _setup_ssl_selfsigned(hostname, certs_dir, existing_config)
+
             cert_manager.install_renewal_hook("portal")
             print(f"  Success! Certificate issued.")
             print(f"  Certificate: {cert_path}")
@@ -657,13 +736,15 @@ def _setup_ssl_letsencrypt(
                 capture_output=True, text=True, timeout=120,
             )
             if result.returncode == 0:
-                cert_path = f"/etc/letsencrypt/live/{hostname}/fullchain.pem"
-                key_path = f"/etc/letsencrypt/live/{hostname}/privkey.pem"
+                cert_path, key_path = _letsencrypt_live_paths(hostname)
                 if Path(cert_path).exists():
-                    print(f"  Success! Certificate issued.")
-                    print(f"  Certificate: {cert_path}")
-                    print(f"  Private key: {key_path}")
-                    return cert_path, key_path, "letsencrypt"
+                    loads, why = _can_load_pair(cert_path, key_path)
+                    if loads:
+                        print(f"  Success! Certificate issued.")
+                        print(f"  Certificate: {cert_path}")
+                        print(f"  Private key: {key_path}")
+                        return cert_path, key_path, "letsencrypt"
+                    print(f"  The certificate was issued, but this server cannot use it: {why}")
 
             error = result.stderr.strip() or result.stdout.strip()
             print(f"  ERROR: certbot failed: {error}")
@@ -715,6 +796,16 @@ def _setup_ssl_custom(
         else:
             print("  WARNING: Server will fail to start without valid key.")
 
+    # This server must be able to load the pair: it exits at start-up when it cannot
+    if Path(cert_path).exists() and Path(key_path).exists():
+        loads, why = _can_load_pair(cert_path, key_path)
+        if not loads:
+            print(f"\n  ERROR: this server cannot use that certificate: {why}")
+            if _prompt_yes_no("Re-enter paths?", default_yes=True):
+                return _setup_ssl_custom(hostname, existing_config)
+            print("  Making a self-signed certificate instead, so the server can start.")
+            return _setup_ssl_selfsigned(hostname, _new_certs_dir(), existing_config)
+
     # Validate the pair if both exist
     if Path(cert_path).exists() and Path(key_path).exists():
         try:
@@ -744,6 +835,10 @@ def _setup_ssl_custom(
             print(f"  WARNING: Validation error: {e}")
 
     return cert_path, key_path, "custom"
+
+
+def _letsencrypt_live_paths(hostname: str) -> tuple[str, str]:
+    return (f"/etc/letsencrypt/live/{hostname}/fullchain.pem", f"/etc/letsencrypt/live/{hostname}/privkey.pem")
 
 
 def _find_letsencrypt_cert(hostname: str) -> tuple[str, str] | None:

@@ -133,6 +133,7 @@ from services import (
     load_service_types,
 )
 import cert_manager
+import tls_context
 import system_monitor
 import file_manager
 import gameservers
@@ -2512,49 +2513,15 @@ async def verify_second_factor(user: dict, code, client_ip: str, request=None):
 
 
 def create_ssl_context() -> ssl.SSLContext:
-    """Create SSL context with secure settings."""
-    cert_path = Config.SSL_CERT
-    key_path = Config.SSL_KEY
-
-    # Check cert files exist before attempting to load
-    if not Path(cert_path).exists():
-        logger.error(f"SSL certificate file not found: {cert_path}")
-        logger.error("Fix with one of:")
-        logger.error("  1. Run 'sudo python server.py setup' to configure TLS")
-        logger.error("  2. Set SSL_CERT and SSL_KEY in .env to valid PEM file paths")
-        logger.error("  3. Generate self-signed cert: python -c \"import cert_manager; cert_manager.generate_self_signed_cert('localhost', 'certs')\"")
-        sys.exit(1)
-
-    if not Path(key_path).exists():
-        logger.error(f"SSL private key file not found: {key_path}")
-        logger.error("Set SSL_KEY in .env to the correct private key path, or run 'sudo python server.py setup'")
-        sys.exit(1)
-
-    ssl_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    ssl_context.minimum_version = ssl.TLSVersion.TLSv1_2
-
-    # Load certificates with clear error on failure
+    """Create SSL context with secure settings (tls_context holds the construction)."""
     try:
-        ssl_context.load_cert_chain(cert_path, key_path)
-    except ssl.SSLError as e:
-        logger.error(f"Failed to load TLS certificate: {e}")
-        logger.error(f"  Certificate: {cert_path}")
-        logger.error(f"  Private key: {key_path}")
-        logger.error("The certificate and key may be invalid or mismatched.")
-        logger.error("Run 'sudo python server.py setup' to reconfigure TLS.")
+        return tls_context.build_server_context(
+            Config.SSL_CERT, Config.SSL_KEY, Config.SSL_PQ_CERT, Config.SSL_PQ_KEY,
+            hostname=Config.HOSTNAME, ca_dir=_cert_ca_dir())
+    except tls_context.PrimaryChainError as e:
+        for line in e.lines:
+            logger.error(line)
         sys.exit(1)
-    except PermissionError:
-        logger.error(f"Permission denied reading TLS files. Run as root or fix permissions:")
-        logger.error(f"  sudo chmod 644 {cert_path}")
-        logger.error(f"  sudo chmod 600 {key_path}")
-        sys.exit(1)
-
-    # Secure cipher suite
-    ssl_context.set_ciphers(
-        "ECDHE+AESGCM:DHE+AESGCM:ECDHE+CHACHA20:DHE+CHACHA20:!aNULL:!MD5:!DSS"
-    )
-
-    return ssl_context
 
 
 # Request key set by authenticate_request when the ?token= query parameter is what authenticated it.
@@ -17071,6 +17038,37 @@ async def http_system_health(request: web.Request) -> web.Response:
 # Certificate Management (admin only)
 # =============================================================================
 
+# one address: no white space, control characters, quotes, `$`, braces or backtick (it goes into a certbot argument and
+# a line of .env that python-dotenv has to read back as it is)
+_CERT_EMAIL_RE = re.compile(r"^[A-Za-z0-9.!#%&*+/=?^_|~-]+@[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?\.[A-Za-z]{2,}$")
+
+
+def _cert_env_path() -> str:
+    return str(Path(__file__).parent / ".env")
+
+
+def _cert_ca_dir() -> Path:
+    return Path(Config.CA_DIR)
+
+
+def _expired_note(info: dict) -> dict:
+    """An expired certificate may still be installed (the operator may want it for a while); the answer says it is expired."""
+    if info.get("is_expired"):
+        return {"expired": True, "warning": "This certificate has expired: browsers refuse it. Installing it was allowed; replace it soon."}
+    return {"expired": False}
+
+
+def _cert_pairs_dir() -> str:
+    """Where new certificate pairs the portal makes are kept: data/certs (every release's rollback keeps data/; a
+    rollback run by 1.27.0's code deletes certs/ content that is not in its snapshot)."""
+    return Config.DATA_CERTS_DIR
+
+
+def _cert_refusal_response(e: "cert_manager.CertRefused") -> web.Response:
+    """400 with the plain reason; the caller has changed nothing."""
+    return web.json_response({"error": e.reason, "refused": True}, status=400)
+
+
 async def http_get_cert_info(request: web.Request) -> web.Response:
     """GET /api/certs/info - Get current certificate information."""
     token = await authenticate_request(request)
@@ -17080,7 +17078,7 @@ async def http_get_cert_info(request: web.Request) -> web.Response:
         return forbidden_response(request)
 
     try:
-        info = cert_manager.get_cert_info(Config.SSL_CERT)
+        info = cert_manager.get_cert_info(Config.SSL_CERT, Config.SSL_KEY)
     except FileNotFoundError:
         return web.json_response({"error": "Certificate file not found"}, status=404)
     except Exception as e:
@@ -17090,6 +17088,12 @@ async def http_get_cert_info(request: web.Request) -> web.Response:
     # Override method from env if set
     if Config.CERT_METHOD:
         info["method"] = Config.CERT_METHOD
+
+    info["tls_library"] = cert_manager.tls_library_name()
+    info["ca_present"] = cert_manager.ca_exists(_cert_ca_dir())
+    # whether this credential may change the certificate (the admin card turns its buttons off when not)
+    caller = await db.get_user_by_id(token.user_id)
+    info["can_change"] = bool(caller and caller.get("role") == "superadmin" and token.has_scope("admin"))
 
     # Check hostname coverage — warn if configured hostnames aren't in cert SANs
     sans = [s.lower() for s in (info.get("sans") or [])]
@@ -17108,20 +17112,27 @@ async def http_get_cert_info(request: web.Request) -> web.Response:
 
 
 async def http_upload_cert(request: web.Request) -> web.Response:
-    """POST /api/certs/upload - Upload custom PEM cert+key."""
-    token = await authenticate_request(request)
-    if not token:
-        return unauthorized_response(request)
-    if not token.has_scope("admin") and not token.has_scope("*"):
-        return forbidden_response(request)
+    """POST /api/certs/upload - Upload custom PEM cert+key (superadmin, a credential with admin power).
+
+    The pair must match and this server's TLS library must be able to load it (check_installable); a refused
+    pair leaves the certificate files and .env as they were."""
+    user, err = await _backup_superadmin(request)
+    if err:
+        return err
+    token = request[_REQ_AUTH_TOKEN]
 
     try:
         data = await request.json()
     except (json.JSONDecodeError, ValueError):
         return web.json_response({"error": "Invalid JSON"}, status=400)
+    if not isinstance(data, dict):
+        return web.json_response({"error": "Invalid JSON"}, status=400)
 
-    cert_pem = data.get("cert", "").strip()
-    key_pem = data.get("key", "").strip()
+    cert_pem = data.get("cert", "")
+    key_pem = data.get("key", "")
+    if not isinstance(cert_pem, str) or not isinstance(key_pem, str):
+        return web.json_response({"error": "'cert' and 'key' must be text"}, status=400)
+    cert_pem, key_pem = cert_pem.strip(), key_pem.strip()
 
     if not cert_pem or not key_pem:
         return web.json_response({"error": "Both 'cert' and 'key' fields are required"}, status=400)
@@ -17135,9 +17146,12 @@ async def http_upload_cert(request: web.Request) -> web.Response:
         return web.json_response({"error": error}, status=400)
 
     try:
-        cert_path, key_path = cert_manager.save_uploaded_cert(
-            cert_bytes, key_bytes, Config.CERTS_DIR
+        cert_path, key_path = await asyncio.to_thread(
+            cert_manager.save_uploaded_cert, cert_bytes, key_bytes, Config.DATA_CERTS_DIR
         )
+    except cert_manager.CertRefused as e:
+        logger.warning(f"Custom certificate refused for user {token.user_id}: {e.reason}")
+        return _cert_refusal_response(e)
     except ValueError as e:
         return web.json_response({"error": str(e)}, status=400)
     except Exception as e:
@@ -17145,38 +17159,59 @@ async def http_upload_cert(request: web.Request) -> web.Response:
         return web.json_response({"error": "Failed to save certificate"}, status=500)
 
     # Update .env
-    env_path = str(Path(__file__).parent / ".env")
-    cert_manager.update_env_ssl_paths(env_path, cert_path, key_path)
-    cert_manager.update_env_value(env_path, "CERT_METHOD", "custom")
+    try:
+        cert_manager.update_env_ssl_paths(_cert_env_path(), cert_path, key_path)
+    except cert_manager.CertRefused as e:
+        return _cert_refusal_response(e)
+    cert_manager.update_env_value(_cert_env_path(), "CERT_METHOD", "custom")
 
     logger.info(f"Custom certificate uploaded by user {token.user_id}")
 
-    info = cert_manager.get_cert_info(cert_path)
+    info = cert_manager.get_cert_info(cert_path, key_path)
     return web.json_response({
         "status": "success",
         "message": "Certificate uploaded. Click 'Apply & Restart' to activate.",
         "cert_info": info,
+        **_expired_note(info),
     })
 
 
 async def http_generate_selfsigned(request: web.Request) -> web.Response:
-    """POST /api/certs/self-signed - Generate a self-signed certificate."""
-    token = await authenticate_request(request)
-    if not token:
-        return unauthorized_response(request)
-    if not token.has_scope("admin") and not token.has_scope("*"):
-        return forbidden_response(request)
+    """POST /api/certs/self-signed - Generate a self-signed certificate (superadmin, a credential with admin power).
+
+    key_type: ecdsa-p256 (default) or rsa-4096. ML-DSA and Ed25519 are refused here: the first must never be
+    the server's only certificate, the second cannot be reached by Chromium-based browsers."""
+    user, err = await _backup_superadmin(request)
+    if err:
+        return err
+    token = request[_REQ_AUTH_TOKEN]
 
     try:
         data = await request.json()
     except (json.JSONDecodeError, ValueError):
         data = {}
+    if not isinstance(data, dict):
+        data = {}
 
-    hostname = data.get("hostname", Config.HOSTNAME).strip()
+    hostname = data.get("hostname", Config.HOSTNAME)
+    hostname = hostname.strip() if isinstance(hostname, str) else ""
     validity_days = data.get("validity_days", 365)
 
     if not hostname:
         return web.json_response({"error": "Hostname is required"}, status=400)
+
+    try:
+        key_type = cert_manager.normalize_key_type(data.get("key_type") or cert_manager.DEFAULT_KEY_TYPE)
+    except cert_manager.CertError as e:
+        return web.json_response({"error": str(e)}, status=400)
+    if key_type not in cert_manager.PRIMARY_KEY_TYPES:
+        if key_type in cert_manager.ML_DSA_KEY_TYPES:
+            why = ("A post-quantum signature (ML-DSA) certificate cannot be the server's only certificate: "
+                   "older clients cannot connect to it. Use ecdsa-p256 or rsa-4096 here.")
+        else:
+            why = ("An Ed25519 certificate cannot be the server's main certificate: Chromium-based browsers "
+                   "cannot connect to it. Use ecdsa-p256 or rsa-4096 here.")
+        return web.json_response({"error": why, "refused": True}, status=400)
 
     try:
         validity_days = int(validity_days)
@@ -17193,20 +17228,27 @@ async def http_generate_selfsigned(request: web.Request) -> web.Response:
     try:
         cert_path, key_path = await asyncio.to_thread(
             cert_manager.generate_self_signed_cert,
-            hostname, Config.CERTS_DIR, validity_days, extra_hostnames=extra_hostnames
+            hostname, Config.DATA_CERTS_DIR, validity_days, extra_hostnames=extra_hostnames,
+            key_type=key_type, overwrite=True, require_loadable=True,
         )
+    except cert_manager.CertRefused as e:
+        return _cert_refusal_response(e)
+    except cert_manager.CertError as e:
+        return web.json_response({"error": str(e)}, status=400)
     except Exception as e:
         logger.error(f"Failed to generate certificate: {e}")
         return web.json_response({"error": "Failed to generate certificate"}, status=500)
 
     # Update .env
-    env_path = str(Path(__file__).parent / ".env")
-    cert_manager.update_env_ssl_paths(env_path, cert_path, key_path)
-    cert_manager.update_env_value(env_path, "CERT_METHOD", "selfsigned")
+    try:
+        cert_manager.update_env_ssl_paths(_cert_env_path(), cert_path, key_path)
+    except cert_manager.CertRefused as e:
+        return _cert_refusal_response(e)
+    cert_manager.update_env_value(_cert_env_path(), "CERT_METHOD", "selfsigned")
 
-    logger.info(f"Self-signed certificate generated for {hostname} by user {token.user_id}")
+    logger.info(f"Self-signed certificate ({key_type}) generated for {hostname} by user {token.user_id}")
 
-    info = cert_manager.get_cert_info(cert_path)
+    info = cert_manager.get_cert_info(cert_path, key_path)
     return web.json_response({
         "status": "success",
         "message": "Self-signed certificate generated. Click 'Apply & Restart' to activate.",
@@ -17215,25 +17257,30 @@ async def http_generate_selfsigned(request: web.Request) -> web.Response:
 
 
 async def http_trigger_letsencrypt(request: web.Request) -> web.Response:
-    """POST /api/certs/letsencrypt - Request/renew a Let's Encrypt certificate."""
-    token = await authenticate_request(request)
-    if not token:
-        return unauthorized_response(request)
-    if not token.has_scope("admin") and not token.has_scope("*"):
-        return forbidden_response(request)
+    """POST /api/certs/letsencrypt - Request/renew a Let's Encrypt certificate (superadmin, a credential with admin power)."""
+    user, err = await _backup_superadmin(request)
+    if err:
+        return err
+    token = request[_REQ_AUTH_TOKEN]
 
     try:
         data = await request.json()
     except (json.JSONDecodeError, ValueError):
         return web.json_response({"error": "Invalid JSON"}, status=400)
+    if not isinstance(data, dict):
+        return web.json_response({"error": "Invalid JSON"}, status=400)
 
-    hostname = data.get("hostname", Config.HOSTNAME).strip()
-    email = data.get("email", "").strip()
+    hostname = data.get("hostname", Config.HOSTNAME)
+    hostname = hostname.strip() if isinstance(hostname, str) else ""
+    email = data.get("email", "")
+    email = email.strip() if isinstance(email, str) else ""
 
     if not hostname:
         return web.json_response({"error": "Hostname is required"}, status=400)
     if not email:
         return web.json_response({"error": "Email is required for Let's Encrypt"}, status=400)
+    if not _CERT_EMAIL_RE.fullmatch(email) or len(email) > 254 or email.startswith("-"):
+        return web.json_response({"error": "That is not a valid e-mail address"}, status=400)
 
     logger.info(f"Let's Encrypt certificate requested for {hostname} by user {token.user_id}")
 
@@ -17245,36 +17292,42 @@ async def http_trigger_letsencrypt(request: web.Request) -> web.Response:
                     record={"event": "cert_renewal_failed", "details": {"kind": "request"}})
         return web.json_response({"error": message}, status=500)
 
-    # Get cert paths and update .env
+    # Get cert paths; switch .env to them only when this server can load them
     cert_path, key_path = cert_manager.get_letsencrypt_cert_paths(hostname)
-    env_path = str(Path(__file__).parent / ".env")
-    cert_manager.update_env_ssl_paths(env_path, cert_path, key_path)
+    env_path = _cert_env_path()
+    try:
+        cert_manager.update_env_ssl_paths(env_path, cert_path, key_path)
+    except cert_manager.CertRefused as e:
+        logger.warning(f"Let's Encrypt certificate for {hostname} not adopted: {e.reason}")
+        return web.json_response({
+            "error": "The certificate was issued, but it was not switched in: " + e.reason,
+            "refused": True}, status=400)
     cert_manager.update_env_value(env_path, "CERT_METHOD", "letsencrypt")
     cert_manager.update_env_value(env_path, "CERT_EMAIL", email)
 
     # Install renewal hook
     cert_manager.install_renewal_hook("portal")
 
-    info = cert_manager.get_cert_info(cert_path)
+    info = cert_manager.get_cert_info(cert_path, key_path)
     return web.json_response({
         "status": "success",
         "message": "Let's Encrypt certificate issued. Click 'Apply & Restart' to activate.",
         "cert_info": info,
+        **_expired_note(info),
     })
 
 
 async def http_apply_certs(request: web.Request) -> web.Response:
-    """POST /api/certs/apply - Graceful restart to apply new certificates."""
-    token = await authenticate_request(request)
-    if not token:
-        return unauthorized_response(request)
-    if not token.has_scope("admin") and not token.has_scope("*"):
-        return forbidden_response(request)
+    """POST /api/certs/apply - Graceful restart to apply new certificates (superadmin, a credential with admin power)."""
+    user, err = await _backup_superadmin(request)
+    if err:
+        return err
+    token = request[_REQ_AUTH_TOKEN]
 
     import subprocess as _sp
 
     # Validate that cert files exist before restarting
-    env_path = str(Path(__file__).parent / ".env")
+    env_path = _cert_env_path()
     # Re-read .env to get latest paths
     from dotenv import dotenv_values
     env_vals = dotenv_values(env_path)
@@ -17299,6 +17352,13 @@ async def http_apply_certs(request: web.Request) -> web.Response:
         logger.error(f"Failed to validate certificates: {e}")
         return web.json_response({"error": "Failed to validate certificates"}, status=400)
 
+    # The restart is what makes the service exit when it cannot load the pair, so load it here first
+    try:
+        cert_manager.check_installable(cert_path, key_path)
+    except cert_manager.CertRefused as e:
+        logger.warning(f"Restart to apply certificates refused: {e.reason}")
+        return web.json_response({"error": f"Not restarting: {e.reason}", "refused": True}, status=400)
+
     if Config.STAGE_MODE:
         return web.json_response({"error": "Restart is disabled in staged test mode"}, status=409)
 
@@ -17311,10 +17371,263 @@ async def http_apply_certs(request: web.Request) -> web.Response:
 
     asyncio.ensure_future(_restart())
 
+    message = "Server will restart in 2 seconds to apply new certificates."
+    try:
+        if cert_manager.get_cert_info(cert_path)["is_expired"]:
+            message += " WARNING: this certificate has expired; browsers will refuse it."
+    except Exception:
+        pass
     return web.json_response({
         "status": "success",
-        "message": "Server will restart in 2 seconds to apply new certificates.",
+        "message": message,
     })
+
+
+async def http_get_cert_ca(request: web.Request) -> web.Response:
+    """GET /api/certs/ca - The private CA certificate (the public part) for a signed-in member to download.
+
+    Answers the PEM as a download, or JSON {"pem", "info"} when the request asks for JSON. The CA key is never
+    read here."""
+    token = await authenticate_request(request)
+    if not token:
+        return _stream_key_refusal(request) or unauthorized_response(request)
+    ca_dir = _cert_ca_dir()
+    try:
+        pem = await asyncio.to_thread(cert_manager.ca_certificate_pem, ca_dir)
+        info = await asyncio.to_thread(cert_manager.get_ca_info, ca_dir)
+    except FileNotFoundError:
+        return web.json_response({"error": "This portal has no private certificate authority"}, status=404)
+    except Exception as e:
+        logger.error(f"Failed to read the CA certificate: {e}")
+        return web.json_response({"error": "Failed to read the CA certificate"}, status=500)
+    if "application/json" in request.headers.get("Accept", ""):
+        return web.json_response({"pem": pem.decode("ascii"), "info": info, "warning": cert_manager.ROOT_TRUST_WARNING},
+                                 headers={"Cache-Control": "no-store"})
+    return web.Response(
+        body=pem, content_type="application/x-pem-file",
+        headers={"Content-Disposition": 'attachment; filename="open-relay-portal-ca.pem"', "Cache-Control": "no-store"})
+
+
+async def http_get_cert_ca_info(request: web.Request) -> web.Response:
+    """GET /api/certs/ca/info - What the /ca page shows: the private CA's fingerprint and validity, and the trust
+    warning (any signed-in member; a stream key gets 403). Public facts only: no PEM, no key."""
+    token = await authenticate_request(request)
+    if not token:
+        return _stream_key_refusal(request) or unauthorized_response(request)
+    try:
+        info = await asyncio.to_thread(cert_manager.get_ca_info, _cert_ca_dir())
+    except Exception as e:
+        logger.error(f"Failed to read the CA certificate: {type(e).__name__}")
+        return web.json_response({"error": "Failed to read the CA certificate"}, status=500)
+    if not info:
+        return web.json_response({"present": False, "error": "This portal has no private certificate authority"}, status=404,
+                                 headers={"Cache-Control": "no-store"})
+    keep = {k: info.get(k) for k in ("fingerprint_sha256", "key_type", "signature_algorithm", "not_before", "not_after", "days_until_expiry")}
+    return web.json_response({"present": True, **keep, "name": (info.get("subject") or {}).get("CN"),
+                              "warning": cert_manager.ROOT_TRUST_WARNING}, headers={"Cache-Control": "no-store"})
+
+
+async def http_ca_page(request: web.Request) -> web.Response:
+    """GET /ca - The page an administrator sends to members who want to trust the portal's own certificates: what the
+    root is, its fingerprint, the warning, how to install and remove it, and the download (signed-in members)."""
+    token = await authenticate_request(request)
+    if not token:
+        raise web.HTTPFound("/login")
+    return web.Response(text=load_static_file("ca.html"), content_type="text/html", headers={"Cache-Control": "no-store"})
+
+
+async def http_create_cert_ca(request: web.Request) -> web.Response:
+    """POST /api/certs/ca - Create the private CA (superadmin, a credential with admin power).
+
+    Body {"key_type": "ecdsa-p256" (default) | "ml-dsa-65" | ...}. Refused with 409 when a CA exists: it is never
+    replaced here. The answer holds the public facts only; the CA's private key stays on disk, owner only, and
+    is never returned, logged or sent anywhere."""
+    user, err = await _backup_superadmin(request)
+    if err:
+        return err
+    try:
+        data = await request.json()
+    except (json.JSONDecodeError, ValueError):
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    try:
+        key_type = cert_manager.normalize_key_type(data.get("key_type") or cert_manager.DEFAULT_KEY_TYPE)
+    except cert_manager.CertError as e:
+        return web.json_response({"error": str(e)}, status=400)
+    if key_type not in cert_manager.CA_KEY_TYPES:
+        return web.json_response({"error": "A private CA cannot use %s. Choose one of: %s" % (key_type, ", ".join(cert_manager.CA_KEY_TYPES))}, status=400)
+    ca_dir = _cert_ca_dir()
+    try:
+        await asyncio.to_thread(cert_manager.create_ca, ca_dir, key_type)
+        info = await asyncio.to_thread(cert_manager.get_ca_info, ca_dir)
+    except cert_manager.CAExists as e:
+        return web.json_response({"error": str(e), "incomplete": e.incomplete}, status=409)
+    except cert_manager.CertError as e:
+        return web.json_response({"error": str(e)}, status=400)
+    except Exception as e:
+        logger.error(f"Failed to create the private CA: {type(e).__name__}")
+        return web.json_response({"error": "Failed to create the private CA"}, status=500)
+    details = {"key_type": info["key_type"], "fingerprint_sha256": info["fingerprint_sha256"]}
+    await audit_log("certificate.ca_created", user["id"], user.get("username", "unknown"),
+                    target_type="certificate_authority", target_name=(info["subject"] or {}).get("CN"), details=details)
+    await security_event("ca_created", request=request, user=user, details=details)
+    logger.info(f"Private CA ({info['key_type']}) created by user {user['id']}")
+    message = ("Private certificate authority created. Send members to the page /ca: it shows the fingerprint and the "
+               "warning, and has the download (GET /api/certs/ca).")
+    if cert_manager.normalize_key_type(key_type) in cert_manager.ML_DSA_KEY_TYPES:
+        message += " It is a post-quantum signature (ML-DSA) root: clients on OpenSSL 3.0-era libraries cannot verify it."
+    return web.json_response({"status": "success", "message": message, "ca": info, "warning": cert_manager.ROOT_TRUST_WARNING})
+
+
+_issue_server_lock = asyncio.Lock()
+
+
+def _transport_ssh_facts() -> dict:
+    """The key exchange names asyncssh would offer first, read from the installed asyncssh. GSS names are left out:
+    the portal switches GSSAPI key exchange off (hostkeys.LOCKED_OPTIONS). The far end decides what is used."""
+    try:
+        import asyncssh.kex as _kex
+        names = [a.decode("ascii", "replace") for a in _kex.get_default_kex_algs()]
+    except Exception:
+        return {"offered_first": [], "note": "The installed asyncssh could not be asked for its key exchange list.",
+                "far_end_decides": True}
+    plain = [n for n in names if not n.startswith("gss-")]
+    first = plain[:5]
+    hybrid = [n for n in plain if n.startswith(("mlkem", "sntrup"))]
+    return {
+        "library": "asyncssh %s" % getattr(asyncssh, "__version__", "?"),
+        "offered_first": first,
+        "hybrid_post_quantum_offered": bool(hybrid),
+        "hybrid_names": hybrid[:3],
+        "far_end_decides": True,
+        "note": "The far end decides: the first name both sides support is used. A server that offers no hybrid "
+                "name gets a classical key exchange. There is no post-quantum SSH key type; host and user keys stay classical.",
+    }
+
+
+def _transport_env_pending() -> bool:
+    """True when .env names other certificate files than this process started with (a restart is needed)."""
+    try:
+        from dotenv import dotenv_values
+        env = dotenv_values(_cert_env_path())
+    except Exception:
+        return False
+    return any((env.get(k) or "") != (v or "") for k, v in (
+        ("SSL_CERT", Config.SSL_CERT), ("SSL_KEY", Config.SSL_KEY),
+        ("SSL_PQ_CERT", Config.SSL_PQ_CERT), ("SSL_PQ_KEY", Config.SSL_PQ_KEY)) if k in env)
+
+
+def transport_status_facts() -> dict:
+    """What `GET /api/admin/transport` and `server.py check-tls` show (blocking: run it in a thread)."""
+    facts = tls_context.transport_status(
+        Config.SSL_CERT, Config.SSL_KEY, hostname=Config.HOSTNAME, ca_dir=_cert_ca_dir(),
+        pq_cert=Config.SSL_PQ_CERT, pq_key=Config.SSL_PQ_KEY, outbound_ssh=_transport_ssh_facts())
+    facts["restart_pending"] = _transport_env_pending()
+    return facts
+
+
+async def http_admin_transport(request: web.Request) -> web.Response:
+    """GET /api/admin/transport - Transport security status, measured (administrator role, `admin` scope).
+
+    Interpreter and OpenSSL versions, whether the hybrid post-quantum key exchange (X25519MLKEM768) is offered
+    (an in-process handshake where the runtime can name the group, the library version otherwise), the main
+    certificate (key type, who issued it, expiry), the additional post-quantum chain (loaded or skipped, and why),
+    the private CA, outbound SSH, MediaMTX, and what this release does not change. No secrets, no file contents."""
+    user, err = await _updates_actor(request, full_credential=True)
+    if err:
+        return err
+    try:
+        facts = await asyncio.to_thread(transport_status_facts)
+    except Exception as e:
+        logger.error(f"Failed to build the transport status: {type(e).__name__}")
+        return web.json_response({"error": "Failed to read the transport status"}, status=500)
+    facts["can_issue"] = bool(user.get("role") == "superadmin")
+    facts["root_trust_warning"] = tls_context.ROOT_TRUST_WARNING
+    return web.json_response(facts, headers={"Cache-Control": "no-store"})
+
+
+async def http_cert_issue_server(request: web.Request) -> web.Response:
+    """POST /api/certs/ca/issue-server - Use the portal's own certificate authority for this server (superadmin,
+    a credential with admin power).
+
+    Body {"confirm": true} is required: this REPLACES the server's certificate, and every member's browser warns
+    until they install the portal's root. Issues an ECDSA P-256 leaf and, only when this runtime can load ML-DSA,
+    an ML-DSA-65 leaf from the portal's own CA for HOSTNAME (and STREAM_HOSTNAME), checks both as start-up would, and only
+    then writes SSL_CERT and SSL_KEY (and SSL_PQ_CERT, SSL_PQ_KEY). It never restarts: the answer says a restart
+    is needed and names the previous pair, which `server.py make-cert` or the upload card restores."""
+    user, err = await _backup_superadmin(request)
+    if err:
+        return err
+    try:
+        data = await request.json()
+    except (json.JSONDecodeError, ValueError):
+        data = {}
+    if not isinstance(data, dict) or data.get("confirm") is not True:
+        return web.json_response({
+            "error": "This replaces the server's certificate. Send {\"confirm\": true} to go on.",
+            "needs_confirmation": True}, status=400)
+    if _issue_server_lock.locked():
+        return web.json_response({"error": "The server certificate is already being issued by another request; "
+                                           "wait for it to finish"}, status=409)
+    async with _issue_server_lock:
+        previous = {"cert": Config.SSL_CERT, "key": Config.SSL_KEY}
+        try:
+            from dotenv import dotenv_values
+            env = dotenv_values(_cert_env_path())
+            previous = {"cert": env.get("SSL_CERT") or Config.SSL_CERT, "key": env.get("SSL_KEY") or Config.SSL_KEY}
+            # everything this action may overwrite, so the way back is complete
+            for name, key in (("cert_method", "CERT_METHOD"), ("additional_cert", "SSL_PQ_CERT"), ("additional_key", "SSL_PQ_KEY")):
+                if env.get(key):
+                    previous[name] = env.get(key)
+        except Exception:
+            pass
+        def _env_bytes():
+            try:
+                return Path(_cert_env_path()).read_bytes()
+            except OSError:
+                return None
+        env_before = _env_bytes()
+        try:
+            result = await asyncio.to_thread(
+                tls_context.issue_server_certificates, _cert_ca_dir(), _cert_pairs_dir(), _cert_env_path(),
+                Config.HOSTNAME, Config.STREAM_HOSTNAME, previous)
+        except cert_manager.CertRefused as e:
+            return _cert_refusal_response(e)
+        except cert_manager.CertError as e:
+            return web.json_response({"error": str(e)}, status=409 if "no complete private" in str(e) else 400)
+        except Exception as e:
+            logger.error(f"Failed to issue the server certificate: {type(e).__name__}")
+            if _env_bytes() != env_before:
+                # not expected (nothing that can raise follows the .env write), but a changed .env is always on the record
+                await audit_log("certificate.server_issued", user["id"], user.get("username", "unknown"),
+                                target_type="certificate", target_name="env changed by a failed call",
+                                details={"failed": type(e).__name__, "restart_required": True})
+                await security_event("server_certificate_issued", request=request, user=user,
+                                     details={"failed": type(e).__name__})
+                return web.json_response({"error": "The certificate was written but the call failed afterwards; .env now names "
+                                          "the new pair. The previous pair is in this answer.", "restart_required": True,
+                                          "previous": previous}, status=500)
+            return web.json_response({"error": "Failed to issue the server certificate"}, status=500)
+    # No path in the audit row or the security event (administrators and moderators read the log): the folder name under
+    # data/certs and the file names only, and never the previous pair. The superadmin gets the paths in this answer.
+    details = {
+        "key_types": [result["key_type"]] + ([result["additional"]["key_type"]] if result.get("additional") else []),
+        "hostnames": result["hostnames"], "fingerprint_sha256": result["fingerprint_sha256"],
+        "ca_fingerprint_sha256": result["ca_fingerprint_sha256"],
+        "folder": Path(result["folder"]).name, "cert_file": Path(result["cert"]).name,
+        "additional_file": Path(result["additional"]["cert"]).name if result.get("additional") else None,
+        "previous_method": result["previous"].get("cert_method"), "restart_required": True,
+    }
+    await audit_log("certificate.server_issued", user["id"], user.get("username", "unknown"),
+                    target_type="certificate", target_name=Path(result["cert"]).name, details=details)
+    await security_event("server_certificate_issued", request=request, user=user, details=details)
+    logger.info(f"Server certificate issued from the private CA by user {user['id']} (restart needed)")
+    message = ("The server's certificate now comes from the portal's own certificate authority. Restart the portal to "
+               "use it; until then the running server keeps its old certificate. Every member's browser will warn "
+               "until they install the portal's root (GET /api/certs/ca).")
+    return web.json_response({"status": "success", "message": message, "restart_required": True, **result,
+                              "root_trust_warning": tls_context.ROOT_TRUST_WARNING})
 
 
 async def http_get_server_hostname(request: web.Request) -> web.Response:
@@ -17332,37 +17645,65 @@ async def http_get_server_hostname(request: web.Request) -> web.Response:
     })
 
 
+_HOSTNAME_ROUTE_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]*[a-zA-Z0-9]$")
+_HOSTNAME_RULES = ("Invalid %s: use letters, digits, dots, hyphens and underscores only; start and end with a letter or digit "
+                   "(at least two characters); no empty part between dots, no part over 63 characters, no part that starts or "
+                   "ends with a hyphen; no wildcard and no IPv6 address")
+
+
 async def http_update_server_hostname(request: web.Request) -> web.Response:
-    """PUT /api/settings/hostname - Update server hostname."""
-    token = await authenticate_request(request)
-    if not token:
-        return unauthorized_response(request)
-    if not token.has_scope("admin") and not token.has_scope("*"):
-        return forbidden_response(request)
+    """PUT /api/settings/hostname - Update server hostname (superadmin, a credential with admin power).
+
+    The host name decides which names the server's certificate has to cover, so this is held to the rule of the
+    certificate routes (before 1.28.0 any administrator credential with the admin scope passed). Both values are
+    validated, with the checker the certificate code uses, before anything is written, and are written in one go."""
+    user, err = await _backup_superadmin(request)
+    if err:
+        return err
+    token = request[_REQ_AUTH_TOKEN]
 
     try:
         data = await request.json()
     except (json.JSONDecodeError, ValueError):
         return web.json_response({"error": "Invalid JSON"}, status=400)
+    if not isinstance(data, dict):
+        return web.json_response({"error": "Invalid JSON"}, status=400)
 
-    hostname = data.get("hostname", "").strip()
-    if not hostname:
-        return web.json_response({"error": "Hostname is required"}, status=400)
+    def one(value, what, required):
+        if value is None or (isinstance(value, str) and not value.strip()):
+            if required:
+                raise cert_manager.CertError("Hostname is required" if what == "hostname" else "%s is required" % what)
+            return None
+        if not isinstance(value, str):
+            raise cert_manager.CertError("The %s must be text" % what.replace("_", " "))
+        label = what.replace("_", " ")
+        name = value.strip()
+        # the stricter of 1.27.0's rule and the certificate code's rule: 1.27.0 took letters, digits, dots, hyphens and
+        # underscores, starting and ending with a letter or digit (two characters at least), so an IPv6 address
+        # (colons) and a wildcard were refused there and stay refused
+        if not _HOSTNAME_ROUTE_RE.match(name):
+            raise cert_manager.CertError(_HOSTNAME_RULES % label)
+        try:
+            name = cert_manager._check_host(name)
+        except cert_manager.CertError:
+            raise cert_manager.CertError(_HOSTNAME_RULES % label)
+        return name
 
-    # Basic validation: no spaces, no special chars except dots and hyphens
-    if not re.match(r'^[a-zA-Z0-9][a-zA-Z0-9._-]*[a-zA-Z0-9]$', hostname) and hostname != "localhost":
-        return web.json_response({"error": "Invalid hostname format"}, status=400)
+    try:
+        hostname = one(data.get("hostname"), "hostname", True)
+        stream_hostname = one(data.get("stream_hostname"), "stream_hostname", False)
+    except cert_manager.CertError as e:
+        return web.json_response({"error": str(e)}, status=400)
 
-    env_path = str(Path(__file__).parent / ".env")
-    cert_manager.update_env_value(env_path, "HOSTNAME", hostname)
-    Config.HOSTNAME = hostname
-
-    # Update stream hostname if provided
-    stream_hostname = data.get("stream_hostname", "").strip()
+    values = {"HOSTNAME": hostname}
     if stream_hostname:
-        if not re.match(r'^[a-zA-Z0-9][a-zA-Z0-9._-]*[a-zA-Z0-9]$', stream_hostname) and stream_hostname != "localhost":
-            return web.json_response({"error": "Invalid stream hostname format"}, status=400)
-        cert_manager.update_env_value(env_path, "STREAM_HOSTNAME", stream_hostname)
+        values["STREAM_HOSTNAME"] = stream_hostname
+    try:
+        cert_manager.update_env_values(_cert_env_path(), values)       # one write, after both values passed
+    except cert_manager.CertError as e:
+        return web.json_response({"error": str(e)}, status=400)
+    Config.HOSTNAME = hostname
+    if stream_hostname:
         Config.STREAM_HOSTNAME = stream_hostname
 
     logger.info(f"Hostname updated to {hostname} (stream: {Config.STREAM_HOSTNAME}) by user {token.user_id}")
@@ -28164,7 +28505,8 @@ async def http_delete_recording(request: web.Request) -> web.Response:
 
 
 SUPERADMIN_ONLY_AUDIT_ACTIONS = ("webhook_system_create", "webhook_system_update", "webhook_system_delete",
-                                 "webhook_allow_private", "alert_notify_change", "rbrowser_settings_update")
+                                 "webhook_allow_private", "alert_notify_change", "rbrowser_settings_update",
+                                 "certificate.ca_created", "certificate.server_issued")
 
 
 async def http_get_audit_log(request: web.Request) -> web.Response:
@@ -35871,6 +36213,12 @@ def create_app() -> web.Application:
     app.router.add_post("/api/certs/self-signed", http_generate_selfsigned)
     app.router.add_post("/api/certs/letsencrypt", http_trigger_letsencrypt)
     app.router.add_post("/api/certs/apply", http_apply_certs)
+    app.router.add_get("/api/certs/ca", http_get_cert_ca)
+    app.router.add_post("/api/certs/ca", http_create_cert_ca)
+    app.router.add_get("/api/certs/ca/info", http_get_cert_ca_info)
+    app.router.add_get("/ca", http_ca_page)
+    app.router.add_post("/api/certs/ca/issue-server", http_cert_issue_server)
+    app.router.add_get("/api/admin/transport", http_admin_transport)
 
     # Server Settings (admin only)
     app.router.add_get("/api/settings/hostname", http_get_server_hostname)
@@ -37273,8 +37621,27 @@ def main():
                              help="With --uploads-into: replace files that already exist (default: keep them)")
 
     # Lift IP blocks without the web UI (server stopped; no migrations are run)
+    subparsers.add_parser("check-tls", help="Print what this server does for transport security (key exchange, certificates, "
+                          "the additional post-quantum chain, outbound SSH), measured, without the web page")
     unblock_cmd = subparsers.add_parser("unblock", help="Remove the IP block(s) for one address from the database (run with the server stopped)")
     unblock_cmd.add_argument("ip", help="IPv4 or IPv6 address")
+    make_cert = subparsers.add_parser(
+        "make-cert", help="Make a certificate and key in a new folder (changes nothing live unless --install); ML-DSA and ed25519 certificates can be made but never installed")
+    make_cert.add_argument("--type", dest="key_type", default=cert_manager.DEFAULT_KEY_TYPE,
+                           choices=cert_manager.KEY_TYPES, help="Key type (default: %(default)s)")
+    make_cert.add_argument("--hostname", default=None, help="Host name for the certificate (default: HOSTNAME from .env)")
+    make_cert.add_argument("--out", default=None, metavar="DIR",
+                           help="Folder for the files (default: a new data/certs/made-<time> folder)")
+    make_cert.add_argument("--ca", action="store_true",
+                           help="Issue it from the private CA in data/ca (created first, ECDSA P-256 by default, when there is none; it is served at once by GET /api/certs/ca)")
+    make_cert.add_argument("--ca-type", default=cert_manager.DEFAULT_KEY_TYPE, choices=cert_manager.CA_KEY_TYPES,
+                           help="Key type of the CA when --ca has to create it (default: %(default)s)")
+    make_cert.add_argument("--replace", action="store_true",
+                           help="With --ca: replace the private CA (also one left incomplete by a failed write); every member must trust the new one")
+    make_cert.add_argument("--yes-replace-ca-members-must-reinstall", dest="yes_replace", action="store_true",
+                           help="With --ca --replace: replace a CA that exists without asking (without it you type 'replace' at a terminal)")
+    make_cert.add_argument("--install", action="store_true",
+                           help="Also point .env at the new files, after the same checks as the admin routes (this server can load them; ecdsa-p256 or rsa-4096 only: not ML-DSA, not ed25519)")
     subparsers.add_parser("maintenance-off", help="Clear the global maintenance flag (works while the server runs or is stopped)")
     subparsers.add_parser("clear-bans", help="Remove every IP block from the database (run with the server stopped)")
     subparsers.add_parser("cf-ranges-reset", help="Forget the saved Cloudflare range list so the built-in one is used (run with the server stopped)")
@@ -37401,6 +37768,16 @@ def main():
     elif args.command == "unblock":
         import ban_cli
         sys.exit(ban_cli.unblock(args.ip, Config.DATABASE_PATH))
+    elif args.command == "check-tls":
+        print(tls_context.format_status(transport_status_facts()))
+        sys.exit(0)
+    elif args.command == "make-cert":
+        sys.exit(cert_manager.cli_make_cert(
+            args.key_type, args.hostname or Config.HOSTNAME, Config.DATA_CERTS_DIR,
+            str(Path(__file__).parent / ".env"), out_dir=args.out, use_ca=args.ca, ca_type=args.ca_type,
+            install=args.install, replace_ca=args.replace, ca_dir=Config.CA_DIR,
+            confirm_replace=args.yes_replace, ask=(input if sys.stdin.isatty() else None),
+            stream_hostname=Config.STREAM_HOSTNAME if (not args.hostname or args.hostname == Config.HOSTNAME) else ""))
     elif args.command == "maintenance-off":
         import maintenance_cli
         sys.exit(maintenance_cli.maintenance_off(Config.DATABASE_PATH))

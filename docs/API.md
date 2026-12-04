@@ -3974,7 +3974,18 @@ Set the NVD API key for higher rate limits (persists to database).
 
 ### Certificate Management (Admin)
 
-Manage TLS certificates from the admin panel or via API. Supports custom uploads, self-signed generation, and Let's Encrypt automation.
+Manage TLS certificates from the admin panel or via API. Supports custom uploads, self-signed generation, Let's Encrypt automation and a small private certificate authority.
+
+Every route that installs a certificate first loads the pair into a throwaway TLS context of the running Python (what the service does at start-up) and refuses with the reason when this server's TLS library cannot use it, so a certificate the service cannot start with is not written into `.env` by any route. A refused certificate leaves the certificate files and `.env` as they were (for Let's Encrypt, certbot has already replaced its own files under `/etc/letsencrypt` before the portal refuses; the portal only declines to switch `.env` to them).
+
+**Who may change the certificate (breaking in 1.28.0).** The four routes that change it (upload, self-signed, Let's Encrypt, apply) need a superadmin with a credential that carries admin power (a browser session, or a key or token with `admin` or `*`). Before 1.28.0 any administrator session passed. An administrator, a member or a narrowly scoped key gets `403`; no sign-in gets `401`. `GET /api/certs/info` stays open to administrators.
+
+**What may be the server's certificate.** The refusal list is the same on every install path (upload, apply, self-signed, Let's Encrypt, `setup`, `server.py make-cert --install`) and it is a deny list, not a list of allowed key types: an ordinary RSA 2048, 3072 or 4096, ECDSA P-256 or P-384 certificate, alone or with its intermediate, is accepted as before. Refused with `400` and a plain reason:
+- a certificate this server's TLS library cannot load (an encrypted key, a mismatched pair, garbage, a damaged chain, a key type the library does not know such as ML-DSA on OpenSSL 3.0);
+- a post-quantum signature (ML-DSA) certificate, even where the library can load it: clients on older libraries, clients that offer only classical signatures and TLS 1.2 clients cannot connect to a server that offers only that (master accepted an ML-DSA upload);
+- an Ed25519 or Ed448 certificate: measured, Chromium 156 cannot complete a handshake with a server that offers only an Ed25519 certificate (`ERR_SSL_VERSION_OR_CIPHER_MISMATCH`), so Chrome and Edge could not reach the portal;
+- a key that cannot be read as a plain PEM key (encrypted included) or that does not belong to the first certificate the library reads. The key file decides the key type, because the library pairs the key with the certificate it serves; the first block the library reads is one labelled `CERTIFICATE` or `X509 CERTIFICATE` at the start of a line (a `TRUSTED CERTIFICATE` first block is refused, with the way to convert it), and the certificate side must agree with the key;
+- a file of more than 10 certificates or more than 100 KiB: measured, a leaf plus the system CA bundle (216 KiB) loads but Chromium and Python then cannot connect (140 KiB still works, 200 KiB fails). The reason names the count or the size.
 
 #### GET /api/certs/info
 Get current certificate details. Never exposes private key material.
@@ -3991,15 +4002,27 @@ Get current certificate details. Never exposes private key material.
   "is_expired": false,
   "is_self_signed": false,
   "fingerprint_sha256": "AB:CD:...",
-  "key_type": "RSA 4096",
+  "key_type": "ECDSA P-256",
+  "signature_algorithm": "ecdsa-with-SHA256",
+  "post_quantum": false,
+  "loadable": true,
+  "loadable_reason": "",
+  "chain_length": 2,
+  "chain": [{"subject": {"CN": "..."}, "issuer": {"CN": "..."}, "key_type": "ECDSA P-256", "post_quantum": false,
+             "signature_algorithm": "ecdsa-with-SHA256", "not_after": "...", "is_ca": true, "fingerprint_sha256": "AB:CD:..."}],
+  "tls_library": "OpenSSL 3.0.22",
+  "ca_present": false,
+  "can_change": true,
   "method": "custom"
 }
 ```
 
+`key_type` is an honest name for every key: `"RSA 4096"`, `"ECDSA P-256"`, `"Ed25519"`, `"ML-DSA-65"` (a post-quantum signature). It used to be `"EC secp256r1"` for ECDSA. `post_quantum` is true for an ML-DSA key. `loadable` and `loadable_reason` say whether this server's TLS library can load the certificate and key now in use, and why not in plain words. `chain` lists the certificates after the first in the file, at most 8; `chain_length` counts them all. `tls_library` is the OpenSSL the running Python uses. `can_change` is true when the calling credential may change the certificate (a superadmin with admin power); the admin card turns its buttons off when it is false.
+
 ---
 
 #### POST /api/certs/upload
-Upload a custom PEM certificate and private key. Validates that the cert and key match before saving.
+Upload a custom PEM certificate and private key. Superadmin, a credential with admin power. The pair must match, and the rules above apply: a refused pair answers `400` with `{"error": "<reason>", "refused": true}` for the library, key type and chain-size reasons, and nothing is written.
 
 **Request:**
 ```json
@@ -4014,20 +4037,23 @@ Upload a custom PEM certificate and private key. Validates that the cert and key
 ---
 
 #### POST /api/certs/self-signed
-Generate a self-signed RSA 4096-bit certificate with SANs for hostname, localhost, and 127.0.0.1.
+Generate a self-signed certificate with SANs for hostname, the stream hostname, localhost, 127.0.0.1 and ::1. Superadmin, a credential with admin power.
 
 **Request:**
 ```json
 {
   "hostname": "portal.example.com",
-  "validity_days": 365
+  "validity_days": 365,
+  "key_type": "ecdsa-p256"
 }
 ```
+
+`key_type` is `ecdsa-p256` (the default since 1.28.0) or `rsa-4096` (what earlier releases made). `ed25519` and the ML-DSA types answer `400` here (see above: they cannot be the server's main certificate); an unknown type answers `400` and lists the choices. An invalid host name answers `400`. A host name longer than 64 characters gets no common name (a common name is limited to 64 characters); the full name is in the SANs, which is what clients check. The pair is made in a staging folder, loaded once and only then moved into place in `data/certs/` (an uploaded pair goes there too, as `custom_cert.pem`); a pair this server cannot load answers `400` and changes nothing. The new pair replaces the previous self-signed pair in `data/certs/` (you asked for it); a pair already in `certs/` is not touched. An expired certificate may be installed: the upload and Let's Encrypt answers then carry `"expired": true` and a `warning`, and Apply says so in its message.
 
 ---
 
 #### POST /api/certs/letsencrypt
-Request a Let's Encrypt certificate via certbot standalone mode. Requires port 80 accessible from the internet. Installs auto-renewal hook.
+Request a Let's Encrypt certificate via certbot standalone mode. Requires port 80 accessible from the internet. Installs auto-renewal hook. Superadmin, a credential with admin power. `email` must be one plain address (no spaces, no control characters; `400` otherwise, before certbot runs).
 
 **Request:**
 ```json
@@ -4037,10 +4063,65 @@ Request a Let's Encrypt certificate via certbot standalone mode. Requires port 8
 }
 ```
 
+When the issued pair is refused by the rules above the answer is `400` (`The certificate was issued, but it was not switched in: <reason>`), `.env` is not changed and no renewal hook is installed. certbot has by then already replaced its own files; they are not touched by the portal.
+
 ---
 
 #### POST /api/certs/apply
-Validate staged certificates and trigger a graceful server restart (2-second delay). All active connections will be briefly interrupted.
+Validate staged certificates and trigger a graceful server restart (2-second delay). All active connections will be briefly interrupted. Superadmin, a credential with admin power. The pair named in `.env` is loaded into a throwaway TLS context first and checked against the rules above: when it is refused the answer is `400` (`Not restarting: <reason>`) and nothing restarts.
+
+---
+
+#### GET /api/certs/ca
+Download the private certificate authority's certificate (the public part only), for a member who wants to trust the portal's own certificates. Any signed-in member (a stream key gets `403`; no sign-in gets `401`). The answer is the PEM file (`application/x-pem-file`, attachment `open-relay-portal-ca.pem`), or `{"pem": "-----BEGIN CERTIFICATE-----...", "info": {...}}` when the request sends `Accept: application/json`; both are sent with `Cache-Control: no-store`. `404` when this portal has no complete CA. The CA key is never returned by any route. The file is served as soon as the CA exists (`POST /api/certs/ca` or `server.py make-cert --ca` creates it).
+
+**Trust warning.** No client trusts a certificate from the CA (or a self-signed one) until the member installs the root; and an algorithm being supported by a client is a separate thing from trust. Installing this root lets whoever holds `data/ca/ca.key` on the server (the operator, and every administrator, who is root-equivalent) issue certificates your device trusts for ANY website. Install it only if you trust them with that, and remove it when you leave. The root has no name constraints, so it can vouch for any name. Whoever steals a copy of `ca.key` can impersonate any website to every member who installed the root, until the members remove it; the key is owner-only on the server and is in no backup archive. Snapshots made by 1.28.0 and later leave it out; a snapshot made by an older release after going back copies it. Members should compare the fingerprint of the file they install with what the administrator tells them.
+
+---
+
+#### GET /api/certs/ca/info
+What the page `/ca` shows, without any PEM: the private CA's SHA-256 fingerprint, key type, validity and the trust warning. Any signed-in member (a stream key gets `403`, no sign-in `401`). `Cache-Control: no-store`.
+
+**Response `200`:** `{"present": true, "name": "Open Relay Portal CA 1a2b3c4d", "fingerprint_sha256": "AA:BB:...", "key_type": "ECDSA P-256", "signature_algorithm": "...", "not_before": "...", "not_after": "...", "days_until_expiry": 3649, "warning": "..."}`. `404` `{"present": false, "error": "..."}` when the portal has no private CA. `GET /api/certs/ca` with `Accept: application/json` also carries `"warning"` next to `pem` and `info`.
+
+The page itself is `GET /ca` (signed-in members; anonymous visitors are sent to the sign-in page): what the root is, the fingerprint to compare with what the operator tells the member outside the portal, the warning, generic install and remove steps, and the download button. The admin Transport security card links to it ("the page to send to members").
+
+---
+
+#### POST /api/certs/ca
+Create the private certificate authority. Superadmin, a credential with admin power (an administrator, a member or a narrowly scoped key gets `403`).
+
+**Request:** `{"key_type": "ecdsa-p256"}` (optional). `ecdsa-p256` is the default; its algorithm is supported by every current client. `ml-dsa-65` (also `ml-dsa-44`, `ml-dsa-87`) makes a post-quantum signature root, whose algorithm clients on OpenSSL 3.0-era libraries do not support; `rsa-4096` is also accepted. `ed25519` answers `400` (a CA cannot be Ed25519). An ML-DSA type needs a cryptography library with ML-DSA support (`400` otherwise).
+
+**Response:** `{"status": "success", "message": "...", "ca": {"subject": {...}, "key_type": "ECDSA P-256", "signature_algorithm": "...", "not_before": "...", "not_after": "...", "days_until_expiry": 3649, "is_ca": true, "fingerprint_sha256": "..."}}`. The CA is valid 10 years, written to `data/ca/ca.pem` and an owner-only `data/ca/ca.key` (mode 0600, folder 0700); `data/` is where this release puts what it creates, because every release's rollback keeps it. Two requests at once cannot both create one: exactly one gets `200`, the other `409`. `409` also when a CA exists (it is never replaced here) and when a key was left without its certificate by a failed write (`"incomplete": true`): that case is recovered only on the server with `server.py make-cert --ca --replace`, never silently. Audited as `certificate.ca_created` and recorded as the security event `ca_created` with the key type and the fingerprint only. Certificates for the server are issued from the command line: `server.py make-cert --ca`.
+
+**Command line.** `server.py make-cert --type {ecdsa-p256,rsa-4096,ed25519,ml-dsa-44,ml-dsa-65,ml-dsa-87} [--hostname H] [--out DIR] [--ca] [--ca-type TYPE] [--replace] [--install]` writes a certificate and key into `DIR` (default: a new `data/certs/made-<time>` folder; a pair that is in `certs/` stays where it is), says whether this server's TLS library can load it, and changes nothing live unless `--install` is given (ecdsa-p256 or rsa-4096 only; `--install` runs the same checks as the routes). `--ca` issues it from `data/ca`, creating that CA first when there is none. `--replace` (with `--ca`) replaces a CA, including one left incomplete; for a CA that exists it also needs `--yes-replace-ca-members-must-reinstall` (or typing `replace` at a terminal) and prints the old fingerprint first.
+
+---
+
+#### POST /api/certs/ca/issue-server
+Use the portal's own certificate authority for this server: issue the server's certificate from it. Superadmin, a credential with admin power (an administrator, a member or a narrowly scoped key gets `403`; a cookie-authenticated request from another site gets `403`). **This replaces the server's certificate**, and every member's browser warns until they install the portal's root (`GET /api/certs/ca`). Do not use it when the server is behind Cloudflare in Full (strict) mode: Cloudflare validates the origin certificate against its own trust rules and a certificate from a private authority is not accepted unless you configure that at Cloudflare, so the site can stop working (not measured here). Do not use it either when the current certificate is a public one (for example Let's Encrypt): browsers that reach the server directly would start to warn. A post-quantum signature (ML-DSA) certificate proves which server you reached while the connection is being made. It does not protect traffic that someone records today to decrypt later: that is the job of the key exchange (X25519MLKEM768), a separate thing. Public certificate authorities do not issue ML-DSA certificates, so it is only for members who install the portal's root.
+
+**Request:** `{"confirm": true}`. Without the JSON value `true` (a string, a number or a missing field does not count) the answer is `400` with `"needs_confirmation": true` and nothing happens.
+
+**What it does.** Issues an ECDSA P-256 leaf from the CA for `HOSTNAME` (and `STREAM_HOSTNAME` when different) and, only when this server's TLS library can load a post-quantum signature (ML-DSA) certificate, an ML-DSA-65 leaf. Both are checked as start-up would check them (`check_installable` for the classical one, the additional-chain rules of `SSL_PQ_CERT` for the other, and a throwaway TLS context holding both). Only when every check passes are the files moved into a new `server-<time>-<random>` folder under `data/certs` (the place every pair made by 1.28.0 lives: every release's rollback keeps `data/`; existing files are never overwritten) and `SSL_CERT` and `SSL_KEY` (and `SSL_PQ_CERT` and `SSL_PQ_KEY` when the second leaf was made) written to `.env` in one write, with `CERT_METHOD=custom`. It never restarts the service.
+
+**Response `200`:** `{"status": "success", "message": "...", "restart_required": true, "cert": "...", "key": "...", "key_type": "ECDSA P-256", "fingerprint_sha256": "...", "hostnames": [...], "previous": {"cert": "...", "key": "..."}, "additional": {"cert": "...", "key": "...", "key_type": "ML-DSA-65"} | null, "additional_not_made": "...", "root_trust_warning": "..."}`. `previous` is the pair `.env` named until now: to go back, point `SSL_CERT` and `SSL_KEY` at it again (or upload them on the certificate card; a new pair from `server.py make-cert --install` is a different certificate, not the previous one), restore `CERT_METHOD` and `SSL_PQ_CERT`, `SSL_PQ_KEY` too when `previous` lists them, and restart. `additional_not_made` says why there is no ML-DSA certificate (this server's OpenSSL cannot load one; it needs a newer OpenSSL under the portal's Python (OpenSSL 3.5 introduced these algorithms, according to the OpenSSL change log; measured here on 4.1.1 and 3.0.22, not on 3.5)).
+
+**Refusals:** `400` (confirmation missing, or a check refused the certificate: the body has `"refused": true` and the reason; `.env` and the certificate folder are byte-identical afterwards), `409` (no complete private CA yet: create it with `POST /api/certs/ca`; or the server certificate is already being issued by another request), `403`, `401`. The CA's private key is never in an answer. Audited as `certificate.server_issued` and recorded as the security event `server_certificate_issued`: key types, host names, fingerprints and the folder and file names, never a path, never key material, and never the previous pair (its paths are in this answer only, for the superadmin who made the call). `certificate.ca_created` and `certificate.server_issued` rows are left out of the audit log for everybody but a superadmin.
+
+**Trust warning.** No client trusts a certificate from the CA (or a self-signed one) until the member installs the root; and an algorithm being supported by a client is a separate thing from trust. Installing this root lets whoever holds `data/ca/ca.key` on the server (the operator, and every administrator, who is root-equivalent) issue certificates your device trusts for ANY website. Install it only if you trust them with that, and remove it when you leave. The root has no name constraints, so it can vouch for any name. Whoever steals a copy of `ca.key` can impersonate any website to every member who installed the root, until the members remove it; the key is owner-only on the server and is in no backup archive. Snapshots made by 1.28.0 and later leave it out; a snapshot made by an older release after going back copies it. Members should compare the fingerprint of the file they install with what the administrator tells them.
+
+---
+
+#### GET /api/admin/transport
+Transport security status: each row is either measured by a handshake inside the server or read from the library version, and the answer says which (`hybrid_basis`). A post-quantum signature (ML-DSA) certificate proves which server you reached while the connection is being made. It does not protect traffic that someone records today to decrypt later: that is the job of the key exchange (X25519MLKEM768), a separate thing. Public certificate authorities do not issue ML-DSA certificates, so it is only for members who install the portal's root. An administrator role and a credential with the `admin` scope (a member gets `403`; a narrowly scoped key gets `403`). Cached nowhere (`Cache-Control: no-store`). No secrets, no file contents, and no absolute paths: certificate files appear by file name only.
+
+**Response:** `{"interpreter": "Python 3.11.2", "openssl": "OpenSSL 3.0.22", "set_groups_available": false, "mldsa_loadable": false, "hybrid_key_exchange": "offered" | "not available" | "library default (not confirmed)", "hybrid_basis": "handshake" | "version", "basis": "handshake" | "version", "hybrid_detail": {"negotiated_group": "X25519MLKEM768"}, "key_exchange_groups": {"mode": "library default", "reason": "the portal sets no group list: the TLS library's own default decides"}, "primary_certificate": {"key_type": "ECDSA P-256", "issuer_kind": "public CA" | "portal CA" | "self-signed" | "other authority (not verified here)", "not_after": "...", "days_until_expiry": 123, "file": "fullchain.pem"}, "additional_chain": {"configured": true, "status": "loaded" | "skipped" | "not configured", "reason": "...", "key_type": "ML-DSA-65"}, "certificate_authority": {"present": true, "key_type": "ECDSA P-256", "fingerprint_sha256": "...", "not_after": "..."}, "outbound_ssh": {"library": "asyncssh 2.24.1", "offered_first": ["mlkem768x25519-sha256", "..."], "far_end_decides": true, "note": "..."}, "media": {"note": "...", "shares_this_certificate": false}, "not_post_quantum": ["..."], "notes": ["..."], "restart_pending": false, "can_issue": false, "root_trust_warning": "..."}`.
+
+How it is decided. `hybrid_key_exchange` is measured by an in-process handshake between a client context that offers the hybrid post-quantum key exchange (X25519MLKEM768) and the real server context, where this Python can name the negotiated group (`SSLObject.group()`, Python 3.15 and newer): `offered` when the group negotiated is a hybrid one, `not available` when it is classical (`hybrid_basis` is `handshake`). Where it cannot, the answer comes from the library version and `hybrid_basis` is `version`: according to the OpenSSL change log OpenSSL below 3.5 has no ML-KEM (`not available`; measured on 3.0.22: `openssl s_client -groups X25519MLKEM768` fails with "group 'X25519MLKEM768' cannot be set"), 3.5 or newer is `library default (not confirmed)` (not measured here on 3.5). `issuer_kind` is `public CA` only when the chain verifies for the host name against the system trust store (offline, standard library). `additional_chain` is what happened at the last start: loaded, or skipped with the reason. `not_post_quantum` is a fixed list of what this release does not change (chat at rest: AES-128 in Fernet; Web Push: P-256; WebRTC: the browsers' own; the browser-to-Cloudflare leg is Cloudflare's; Cloudflare to this server depends on this server's TLS library and was not measured). `outbound_ssh` is what the installed asyncssh would offer first; the far end decides. `restart_pending` is true when `.env` names other certificate files than the running server uses. `can_issue` is true for a superadmin.
+
+The same facts without the web page: `server.py check-tls`.
 
 ---
 
@@ -4054,7 +4135,7 @@ Get current server hostname and port.
 ---
 
 #### PUT /api/settings/hostname
-Update the server hostname in the configuration.
+Update the server hostname in the configuration. **Superadmin, a credential with admin power** (since 1.28.0; before, any administrator credential with the `admin` scope passed): the host name decides which names the server's certificate has to cover, and the route writes `.env`. An administrator, a member or a narrowly scoped key gets `403`. `hostname` and the optional `stream_hostname` are both validated before either is written (letters, digits, dots, hyphens and underscores; no empty part, no part over 63 characters or starting or ending with a hyphen, no wildcard; `400` and nothing written otherwise) and written together.
 
 **Request:**
 ```json

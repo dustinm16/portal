@@ -91,6 +91,10 @@ EVENTS = {
     "cert_renewal_failed": "security",
     "push_key_reset": "security",
     "maintenance_changed": "security",
+    # Private certificate authority (1.28.0): the public fingerprint and key type only, never key material
+    "ca_created": "security",
+    # The server's certificate replaced by one from the private CA (1.28.0): key types, file names and fingerprints only
+    "server_certificate_issued": "security",
     # Web Browser on the server (rbrowser, 1.25.0): check names only, never a page, an address or text from a session
     "rbrowser_settings_changed": "security",
     "rbrowser_preflight_failed": "security",
@@ -124,7 +128,7 @@ CAP_EXEMPT = frozenset({
     "cf_ranges_refreshed", "cf_ranges_reset", "cf_refresh_toggled", "update_check_mode_changed",
     "cf_ranges_approved", "cf_ranges_dismissed",
     "security_retention_changed", "security_events_pruned", "security_log_export",
-    "webhook_allow_private", "push_key_reset", "maintenance_changed",
+    "webhook_allow_private", "push_key_reset", "maintenance_changed", "ca_created", "server_certificate_issued",
     # rbrowser: a settings change by a superadmin, and the findings of the host checks (a few per day at most, never to be lost)
     "rbrowser_settings_changed", "rbrowser_preflight_failed", "rbrowser_listener_found", "rbrowser_socket_mismatch",
     "rbrowser_display_mismatch",

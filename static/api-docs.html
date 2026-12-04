@@ -6137,22 +6137,25 @@ Headers:
                 </div>
 
                 <h2 id="certificates">Certificate Management <span class="badge-admin">ADMIN</span></h2>
-                <p>Manage TLS certificates via the admin panel or API. Supports custom uploads, self-signed generation, and Let's Encrypt automation.</p>
+                <p>Manage TLS certificates via the admin panel or API. Supports custom uploads, self-signed generation, Let's Encrypt automation and a small private certificate authority.</p>
+                <p>Every route that installs a certificate first loads the pair into a throwaway TLS context of the running Python (what the service does at start-up) and refuses with the reason when this server's TLS library cannot use it, so a certificate the service cannot start with is not written into <code>.env</code> by any route. A refused certificate leaves the certificate files and <code>.env</code> as they were (for Let's Encrypt, certbot has already replaced its own files before the portal refuses; the portal only declines to switch <code>.env</code> to them).</p>
+                <p><strong>Who may change the certificate (breaking in 1.28.0).</strong> The four routes that change it (upload, self-signed, Let's Encrypt, apply) need a superadmin with a credential that carries admin power. Before 1.28.0 any administrator session passed. An administrator, a member or a narrowly scoped key gets <code>403</code>.</p>
+                <p><strong>What may be the server's certificate.</strong> The same refusal list applies on every install path (upload, apply, self-signed, Let's Encrypt, <code>setup</code>, <code>server.py make-cert --install</code>). It is a deny list: an ordinary RSA 2048, 3072 or 4096, ECDSA P-256 or P-384 certificate, alone or with its intermediate, is accepted as before. Refused: a certificate this server's TLS library cannot load (an encrypted key, a mismatched pair, garbage, a damaged chain, an ML-DSA certificate on OpenSSL 3.0); a post-quantum signature (ML-DSA) certificate even where the library can load it (older clients, clients that offer only classical signatures and TLS 1.2 clients cannot connect to a server that offers only that; master accepted an ML-DSA upload); an Ed25519 or Ed448 certificate (measured: Chromium 156 cannot complete a handshake with an Ed25519-only server); a key that cannot be read as a plain PEM key (encrypted included) or does not belong to the first certificate the library reads (the key file decides the key type; the first block is one labelled CERTIFICATE or X509 CERTIFICATE at the start of a line, a TRUSTED CERTIFICATE first block is refused); a file of more than 10 certificates or more than 100 KiB (measured: a leaf plus the system CA bundle loads but Chromium and Python then cannot connect).</p>
 
                 <div class="endpoint admin-only">
-                    <div class="endpoint-header" onclick="toggleEndpoint(this)">
+                    <div class="endpoint-header" data-endpoint-toggle>
                         <span class="method method-get">GET</span>
                         <span class="endpoint-path">/api/certs/info</span>
                         <span class="endpoint-desc">Get current certificate details</span>
                         <span class="badge-admin">ADMIN</span>
                     </div>
                     <div class="endpoint-body">
-                        <p>Returns subject, issuer, SANs, expiry, fingerprint, key type, and certificate method. Never exposes private key material.</p>
+                        <p>Returns subject, issuer, SANs, expiry, fingerprint, key type, and certificate method. Never exposes private key material. <code>key_type</code> is an honest name for every key (<code>"RSA 4096"</code>, <code>"ECDSA P-256"</code>, <code>"Ed25519"</code>, <code>"ML-DSA-65"</code>; it used to be <code>"EC secp256r1"</code> for ECDSA). The answer also has <code>signature_algorithm</code>, <code>post_quantum</code> (true for an ML-DSA key), <code>loadable</code> and <code>loadable_reason</code> (whether this server's TLS library can load the pair now in use, and why not), <code>chain_length</code> and <code>chain</code> (the other certificates in the file, at most 8, each with subject, issuer, key type, expiry, <code>is_ca</code> and fingerprint), <code>tls_library</code> (for example <code>"OpenSSL 3.0.22"</code>), <code>ca_present</code> and <code>can_change</code> (true for a superadmin with admin power; the admin card turns its buttons off when false).</p>
                     </div>
                 </div>
 
                 <div class="endpoint admin-only">
-                    <div class="endpoint-header" onclick="toggleEndpoint(this)">
+                    <div class="endpoint-header" data-endpoint-toggle>
                         <span class="method method-post">POST</span>
                         <span class="endpoint-path">/api/certs/upload</span>
                         <span class="endpoint-desc">Upload custom PEM certificate and key</span>
@@ -6164,12 +6167,12 @@ Headers:
                             <tr><td><code>cert</code></td><td>string</td><td>Certificate PEM content</td></tr>
                             <tr><td><code>key</code></td><td>string</td><td>Private key PEM content</td></tr>
                         </table>
-                        <p>Validates that the certificate and key match before saving. Returns cert info on success.</p>
+                        <p>Auth: superadmin, a credential with admin power. The pair must match and the rules above apply: a refused pair answers <code>400</code> with the reason (and <code>"refused": true</code> for the library, key type and chain-size reasons) and nothing is written. Returns cert info on success.</p>
                     </div>
                 </div>
 
                 <div class="endpoint admin-only">
-                    <div class="endpoint-header" onclick="toggleEndpoint(this)">
+                    <div class="endpoint-header" data-endpoint-toggle>
                         <span class="method method-post">POST</span>
                         <span class="endpoint-path">/api/certs/self-signed</span>
                         <span class="endpoint-desc">Generate a self-signed certificate</span>
@@ -6178,15 +6181,16 @@ Headers:
                     <div class="endpoint-body">
                         <h4>Request Body</h4>
                         <table class="param-table">
-                            <tr><td><code>hostname</code></td><td>string</td><td>Hostname for the certificate (defaults to server hostname)</td></tr>
+                            <tr><td><code>hostname</code></td><td>string</td><td>Hostname for the certificate (defaults to server hostname). One over 64 characters gets no common name; the full name is in the SANs.</td></tr>
                             <tr><td><code>validity_days</code></td><td>integer</td><td>Days until expiry (30-3650, default 365)</td></tr>
+                            <tr><td><code>key_type</code></td><td>string</td><td><code>ecdsa-p256</code> (default since 1.28.0) or <code>rsa-4096</code> (what earlier releases made). <code>ed25519</code> and the ML-DSA types answer <code>400</code> here: they cannot be the server's main certificate.</td></tr>
                         </table>
-                        <p>Generates RSA 4096-bit self-signed certificate with SANs for hostname, localhost, and 127.0.0.1.</p>
+                        <p>Auth: superadmin, a credential with admin power. Generates a self-signed certificate with SANs for hostname, the stream hostname, localhost, 127.0.0.1 and ::1. The pair is made in a staging folder, loaded once, and only then moved into place in <code>data/certs/</code> (an uploaded pair goes there too); a pair this server cannot load answers <code>400</code> and changes nothing. The new pair replaces the previous self-signed one in <code>data/certs/</code>, because you asked; a pair already in <code>certs/</code> is not touched. An expired certificate may be installed: the upload and Let's Encrypt answers then carry <code>"expired": true</code> and a <code>warning</code>.</p>
                     </div>
                 </div>
 
                 <div class="endpoint admin-only">
-                    <div class="endpoint-header" onclick="toggleEndpoint(this)">
+                    <div class="endpoint-header" data-endpoint-toggle>
                         <span class="method method-post">POST</span>
                         <span class="endpoint-path">/api/certs/letsencrypt</span>
                         <span class="endpoint-desc">Request Let's Encrypt certificate</span>
@@ -6196,21 +6200,94 @@ Headers:
                         <h4>Request Body</h4>
                         <table class="param-table">
                             <tr><td><code>hostname</code></td><td>string</td><td>Domain name (must resolve to this server)</td></tr>
-                            <tr><td><code>email</code></td><td>string</td><td>Email for renewal notifications</td></tr>
+                            <tr><td><code>email</code></td><td>string</td><td>One plain address for renewal notifications (<code>400</code> for anything else, before certbot runs)</td></tr>
                         </table>
-                        <p>Runs certbot in standalone mode. Requires port 80 to be accessible. Installs auto-renewal hook.</p>
+                        <p>Auth: superadmin, a credential with admin power. Runs certbot in standalone mode. Requires port 80 to be accessible. Installs auto-renewal hook. When the issued pair is refused by the rules above the answer is <code>400</code> (&quot;The certificate was issued, but it was not switched in&quot;), <code>.env</code> is not changed and no hook is installed; certbot has by then already replaced its own files.</p>
                     </div>
                 </div>
 
                 <div class="endpoint admin-only">
-                    <div class="endpoint-header" onclick="toggleEndpoint(this)">
+                    <div class="endpoint-header" data-endpoint-toggle>
                         <span class="method method-post">POST</span>
                         <span class="endpoint-path">/api/certs/apply</span>
                         <span class="endpoint-desc">Restart server to apply new certificates</span>
                         <span class="badge-admin">ADMIN</span>
                     </div>
                     <div class="endpoint-body">
-                        <p>Validates the new certificate and key, then triggers a graceful server restart after a 2-second delay. Active connections will be briefly interrupted.</p>
+                        <p>Auth: superadmin, a credential with admin power. Validates the new certificate and key, loads the pair into a throwaway TLS context and checks the rules above (<code>400</code> with &quot;Not restarting: ...&quot; and the reason when it is refused, so the service never restarts into a certificate it cannot use), then triggers a graceful server restart after a 2-second delay. Active connections will be briefly interrupted.</p>
+                    </div>
+                </div>
+
+                <div class="endpoint">
+                    <div class="endpoint-header" data-endpoint-toggle>
+                        <span class="method method-get">GET</span>
+                        <span class="endpoint-path">/api/certs/ca</span>
+                        <span class="endpoint-desc">Download the private CA certificate (public part)</span>
+                    </div>
+                    <div class="endpoint-body">
+                        <p>Auth: any signed-in member (a stream key is refused with <code>403</code>). Answers the CA certificate as a PEM file (<code>application/x-pem-file</code>, attachment <code>open-relay-portal-ca.pem</code>), or <code>{"pem": "...", "info": {...}}</code> when the request asks for JSON; both with <code>Cache-Control: no-store</code>. <code>404</code> when this portal has no complete CA. Only the certificate is read: the CA key is never returned by any route. The file is served as soon as the CA exists.</p>
+                        <p><strong>Trust warning.</strong> No client trusts a certificate from the CA (or a self-signed one) until the member installs the root; and an algorithm being supported by a client is a separate thing from trust. Installing this root lets whoever holds <code>data/ca/ca.key</code> on the server (the operator, and every administrator, who is root-equivalent) issue certificates your device trusts for ANY website. Install it only if you trust them with that, and remove it when you leave. The root has no name constraints, so it can vouch for any name. Whoever steals a copy of <code>ca.key</code> can impersonate any website to every member who installed the root, until the members remove it; the key is owner-only on the server and is in no backup archive. Snapshots made by 1.28.0 and later leave it out; a snapshot made by an older release after going back copies it. Members should compare the fingerprint of the file they install with what the administrator tells them.</p>
+                    </div>
+                </div>
+
+                <div class="endpoint">
+                    <div class="endpoint-header" data-endpoint-toggle>
+                        <span class="method method-get">GET</span>
+                        <span class="endpoint-path">/api/certs/ca/info</span>
+                        <span class="endpoint-desc">The private CA's fingerprint, validity and trust warning (no PEM)</span>
+                    </div>
+                    <div class="endpoint-body">
+                        <p>Any signed-in member (a stream key gets <code>403</code>, no sign-in <code>401</code>); <code>Cache-Control: no-store</code>. Response: <code>{"present": true, "name", "fingerprint_sha256", "key_type", "signature_algorithm", "not_before", "not_after", "days_until_expiry", "warning"}</code>, or <code>404</code> <code>{"present": false}</code> when there is no private CA. This is what the page <code>/ca</code> shows to members (the fingerprint to compare with what the operator tells them outside the portal, the warning, install and remove steps, the download). <code>GET /api/certs/ca</code> with <code>Accept: application/json</code> also carries <code>warning</code>.</p>
+                    </div>
+                </div>
+
+                <div class="endpoint admin-only">
+                    <div class="endpoint-header" data-endpoint-toggle>
+                        <span class="method method-post">POST</span>
+                        <span class="endpoint-path">/api/certs/ca</span>
+                        <span class="endpoint-desc">Create the private certificate authority</span>
+                        <span class="badge-admin">ADMIN</span>
+                    </div>
+                    <div class="endpoint-body">
+                        <h4>Request Body</h4>
+                        <table class="param-table">
+                            <tr><td><code>key_type</code></td><td>string</td><td><code>ecdsa-p256</code> (default; its algorithm is supported by every current client), or <code>ml-dsa-65</code> (a post-quantum signature root, whose algorithm clients on OpenSSL 3.0-era libraries do not support), <code>ml-dsa-44</code>, <code>ml-dsa-87</code>, <code>rsa-4096</code>. <code>ed25519</code> answers <code>400</code>.</td></tr>
+                        </table>
+                        <p>Auth: superadmin, a credential with admin power. Creates <code>data/ca/ca.pem</code> and an owner-only <code>ca.key</code> (mode 0600, folder 0700), valid 10 years. Two requests at once: exactly one gets <code>200</code>, the other <code>409</code>. <code>409</code> also when a CA exists (it is never replaced here) and when a key was left without its certificate by a failed write (<code>"incomplete": true</code>); that is recovered only on the server with <code>server.py make-cert --ca --replace</code> (for a CA that exists it also needs <code>--yes-replace-ca-members-must-reinstall</code> or a typed confirmation, and the old fingerprint is printed). Audited as <code>certificate.ca_created</code> and recorded as the security event <code>ca_created</code> (key type and fingerprint only). The answer holds public facts only. Leaf certificates are issued from the command line (<code>server.py make-cert --ca</code>). See the trust warning at <code>GET /api/certs/ca</code>.</p>
+                    </div>
+                </div>
+
+                <div class="endpoint admin-only">
+                    <div class="endpoint-header" data-endpoint-toggle>
+                        <span class="method method-post">POST</span>
+                        <span class="endpoint-path">/api/certs/ca/issue-server</span>
+                        <span class="endpoint-desc">Use the portal's own certificate authority for this server</span>
+                        <span class="badge-admin">ADMIN</span>
+                    </div>
+                    <div class="endpoint-body">
+                        <h4>Request Body</h4>
+                        <table class="param-table">
+                            <tr><td><code>confirm</code></td><td>boolean</td><td>Must be the JSON value <code>true</code>. A string, a number or a missing field is refused with <code>400</code> and <code>"needs_confirmation": true</code>.</td></tr>
+                        </table>
+                        <p>Auth: superadmin, a credential with admin power; a cookie-authenticated request from another site gets <code>403</code>. <strong>This replaces the server's certificate</strong>: every member's browser warns until they install the portal's root (<code>GET /api/certs/ca</code>). Do not use it when the server is behind Cloudflare in Full (strict) mode: Cloudflare validates the origin certificate against its own trust rules and a certificate from a private authority is not accepted unless you configure that at Cloudflare, so the site can stop working (not measured here). Do not use it either when the current certificate is a public one (for example Let's Encrypt): browsers that reach the server directly would start to warn. A post-quantum signature (ML-DSA) certificate proves which server you reached while the connection is being made. It does not protect traffic that someone records today to decrypt later: that is the job of the key exchange (X25519MLKEM768), a separate thing. Public certificate authorities do not issue ML-DSA certificates, so it is only for members who install the portal's root.</p>
+                        <p>Issues an ECDSA P-256 leaf from the private CA for <code>HOSTNAME</code> (and <code>STREAM_HOSTNAME</code>) and, only when this server's TLS library can load a post-quantum signature (ML-DSA) certificate, an ML-DSA-65 leaf. Both are checked as start-up would check them, and only then moved into a new <code>server-&lt;time&gt;-&lt;random&gt;</code> folder under <code>data/certs</code> (every release's rollback keeps <code>data/</code>) and written to <code>.env</code> (<code>SSL_CERT</code>, <code>SSL_KEY</code>, and <code>SSL_PQ_CERT</code>, <code>SSL_PQ_KEY</code> when made) in one write. It never restarts the service.</p>
+                        <p>Response <code>200</code>: <code>{"status": "success", "restart_required": true, "cert", "key", "key_type", "fingerprint_sha256", "hostnames", "previous": {"cert", "key"}, "additional": {...} | null, "additional_not_made": "..."}</code>. <code>previous</code> is the pair <code>.env</code> named until now: point <code>SSL_CERT</code> and <code>SSL_KEY</code> at it again (or upload them on the certificate card; a new pair from <code>server.py make-cert --install</code> is a different certificate, not the previous one), restore <code>CERT_METHOD</code> and <code>SSL_PQ_CERT</code>, <code>SSL_PQ_KEY</code> too when <code>previous</code> lists them, and restart to go back. <code>400</code>: confirmation missing or a check refused the certificate (<code>"refused": true</code>; <code>.env</code> and the certificate folder are byte-identical afterwards). <code>409</code>: no complete private CA yet (create it with <code>POST /api/certs/ca</code>), or the server certificate is already being issued by another request. Audited as <code>certificate.server_issued</code> and recorded as the security event <code>server_certificate_issued</code>: key types, host names, fingerprints and the folder and file names, never a path and never the previous pair (its paths are in this answer only, for the superadmin who made the call). <code>certificate.ca_created</code> and <code>certificate.server_issued</code> rows are left out of the audit log for everybody but a superadmin. The CA key is never in an answer.</p>
+                        <p><strong>Trust warning.</strong> No client trusts a certificate from the CA (or a self-signed one) until the member installs the root; and an algorithm being supported by a client is a separate thing from trust. Installing this root lets whoever holds <code>data/ca/ca.key</code> on the server (the operator, and every administrator, who is root-equivalent) issue certificates your device trusts for ANY website. Install it only if you trust them with that, and remove it when you leave. The root has no name constraints, so it can vouch for any name. Whoever steals a copy of <code>ca.key</code> can impersonate any website to every member who installed the root, until the members remove it; the key is owner-only on the server and is in no backup archive. Snapshots made by 1.28.0 and later leave it out; a snapshot made by an older release after going back copies it. Members should compare the fingerprint of the file they install with what the administrator tells them.</p>
+                    </div>
+                </div>
+
+                <div class="endpoint admin-only">
+                    <div class="endpoint-header" data-endpoint-toggle>
+                        <span class="method method-get">GET</span>
+                        <span class="endpoint-path">/api/admin/transport</span>
+                        <span class="endpoint-desc">Transport security status (measured, or read from the library version)</span>
+                        <span class="badge-admin">ADMIN</span>
+                    </div>
+                    <div class="endpoint-body">
+                        <p>A post-quantum signature (ML-DSA) certificate proves which server you reached while the connection is being made. It does not protect traffic that someone records today to decrypt later: that is the job of the key exchange (X25519MLKEM768), a separate thing. Public certificate authorities do not issue ML-DSA certificates, so it is only for members who install the portal's root. Each row of this answer is either measured by a handshake inside the server or read from the library version, and <code>hybrid_basis</code> says which.</p>
+                        <p>Auth: administrator role and a credential with the <code>admin</code> scope (a member or a narrowly scoped key gets <code>403</code>). <code>Cache-Control: no-store</code>. No secrets, no file contents, no absolute paths (certificate files by name only).</p>
+                        <p>Response: <code>interpreter</code>, <code>openssl</code>, <code>set_groups_available</code>, <code>mldsa_loadable</code>; <code>hybrid_key_exchange</code> (<code>offered</code>, <code>not available</code> or <code>library default (not confirmed)</code>) with <code>hybrid_basis</code> (also <code>basis</code>: <code>handshake</code> or <code>version</code>) and <code>hybrid_detail.negotiated_group</code>; <code>key_exchange_groups</code> (always <code>library default</code>: the portal sets no group list); <code>primary_certificate</code> (<code>key_type</code>, <code>issuer_kind</code>: <code>public CA</code>, <code>portal CA</code>, <code>self-signed</code> or <code>other authority (not verified here)</code>, <code>not_after</code>); <code>additional_chain</code> (<code>status</code>: <code>loaded</code>, <code>skipped</code> with <code>reason</code>, or <code>not configured</code>); <code>certificate_authority</code> (<code>present</code>, <code>fingerprint_sha256</code>); <code>outbound_ssh</code> (the key exchange names asyncssh would offer first; the far end decides); <code>media</code> (MediaMTX uses its own classical certificate and TLS library); <code>not_post_quantum</code> (a fixed list of what this release does not change); <code>notes</code>; <code>restart_pending</code>; <code>can_issue</code>; <code>root_trust_warning</code>.</p>
+                        <p>The hybrid post-quantum key exchange (X25519MLKEM768) is measured by an in-process handshake with the real server context where this Python can name the negotiated group (Python 3.15 and newer); otherwise it is decided by the library version (<code>hybrid_basis: "version"</code>; according to the OpenSSL change log, OpenSSL below 3.5 has no ML-KEM; not measured here on 3.5). The same facts without the web page: <code>server.py check-tls</code>.</p>
                     </div>
                 </div>
 
@@ -6257,7 +6334,7 @@ Headers:
                         <table class="param-table">
                             <tr><td><code>hostname</code></td><td>string</td><td>New hostname (FQDN or IP)</td></tr>
                         </table>
-                        <p>Updates the hostname in the configuration. Requires a server restart for full effect.</p>
+                        <p>Updates the hostname in the configuration. Requires a server restart for full effect. Auth: superadmin, a credential with admin power (since 1.28.0; before, any administrator credential with the <code>admin</code> scope passed). An administrator, a member or a narrowly scoped key gets <code>403</code>.</p>
                     </div>
                 </div>
 

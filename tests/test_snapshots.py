@@ -912,6 +912,62 @@ def test_rollback_empties_only_cache_files_and_keeps_a_staging_folder_inside_the
         assert _left_in(cache / "work") == {"mine.txt"}, "cache work folders must go, other names stay"
 
 
+def _tree_bytes(d: Path) -> dict:
+    return {str(p.relative_to(d)): (p.read_bytes() if p.is_file() else b"<dir>") for p in sorted(d.rglob("*"))}
+
+
+def _put_certs(root: Path, extra: bool = False) -> None:
+    (root / "certs" / "ca").mkdir(parents=True, exist_ok=True)
+    (root / "certs" / "selfsigned_cert.pem").write_text("CERT-A\n")
+    (root / "certs" / "selfsigned_key.pem").write_text("KEY-A\n")
+    if extra:
+        (root / "certs" / "made-20261204").mkdir()
+        (root / "certs" / "made-20261204" / "selfsigned_key.pem").write_text("KEY-MADE\n")
+        (root / "certs" / "ca" / "ca.key").write_text("CA-KEY\n")
+        (root / "certs" / "ca" / "ca.pem").write_text("CA-CERT\n")
+
+
+def test_snapshot_copies_certs_but_not_the_ca_or_data_certs_and_rollback_keeps_the_live_certs():
+    """certs/ is copied into snapshots as it always was (releases before 1.28.0 restore it from there); what 1.28.0 creates
+    lives in data/ca and data/certs, which no new snapshot copies and every rollback keeps."""
+    with Sandbox() as sb:
+        populate(sb.root)
+        _put_certs(sb.root)
+        (sb.root / "data" / "ca").mkdir(parents=True)
+        (sb.root / "data" / "ca" / "ca.key").write_text("CA-KEY\n")
+        (sb.root / "data" / "certs").mkdir()
+        (sb.root / "data" / "certs" / "selfsigned_key.pem").write_text("NEW-KEY\n")
+        (sb.root / "data" / "other.txt").write_text("other data\n")
+        meta = asyncio.run(um.create_snapshot("test", db_path=str(sb.root / "none.db")))
+        snap = Path(meta["path"])
+        assert (snap / "certs" / "selfsigned_key.pem").read_text() == "KEY-A\n", "a snapshot copies certs/ as before"
+        assert not (snap / "data" / "ca").exists() and not (snap / "data" / "certs").exists(), "a new snapshot must not copy the CA or data/certs"
+        assert (snap / "data" / "other.txt").exists(), "the rest of data/ is copied as before"
+        (sb.root / "certs" / "later.pem").write_text("added after the snapshot\n")
+        (sb.root / "server.py").write_text("changed\n")
+        before = _tree_bytes(sb.root / "certs"), _tree_bytes(sb.root / "data" / "ca"), _tree_bytes(sb.root / "data" / "certs")
+        _run_rollback_with_restart(sb, meta["id"])
+        assert (sb.root / "server.py").read_text() == "print('x')\n", "code was not rolled back"
+        after = _tree_bytes(sb.root / "certs"), _tree_bytes(sb.root / "data" / "ca"), _tree_bytes(sb.root / "data" / "certs")
+        assert after == before, "certs/, data/ca or data/certs changed in a rollback"
+
+
+def test_rollback_from_an_old_snapshot_with_certs_leaves_live_certs_alone():
+    with Sandbox() as sb:
+        populate(sb.root)
+        snap_id, snap = _make_legacy_snapshot(sb)          # copies the whole tree as old releases did
+        old = snap / "certs"
+        old.mkdir()
+        (old / "selfsigned_cert.pem").write_text("OLD-CERT\n")
+        (old / "selfsigned_key.pem").write_text("OLD-KEY\n")
+        _put_certs(sb.root, extra=True)
+        (sb.root / "server.py").write_text("changed\n")
+        before = _tree_bytes(sb.root / "certs")
+        _run_rollback_with_restart(sb, snap_id)
+        assert (sb.root / "server.py").read_text() == "print('x')\n"
+        assert _tree_bytes(sb.root / "certs") == before, "an old snapshot's certs/ replaced the live one"
+
+
 if __name__ == "__main__":
     failed = 0
     for name, fn in sorted(globals().items()):
