@@ -15,6 +15,7 @@ import os
 import sqlite3
 import sys
 import tempfile
+from datetime import datetime, time as dtime, timedelta, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -36,7 +37,22 @@ SERVER_SRC = (ROOT / "server.py").read_text(encoding="utf-8")
 ANON_NAME = "anonreal_zq"
 ANON_NICK = "NickZQ"
 ANON_AVATAR = "AVATARZQ"
-LAST_MONTH = "2026-10-12T09:30:00+00:00"
+
+# Every date in this file is worked out from today (UTC), never written out, so the file holds on any day of any
+# month: the 1st, the 31st, in January and in a leap year. The posts the seed makes are stamped "now" by the
+# database; one post is moved back 30 days. The search cut-offs sit relative to those two moments:
+#   LAST_MONTH_DAY  the day of the old post          (after: it, the old post is still inside)
+#   CUTOFF_DAY      the day after the old post       (before: it holds the old post only; after: it holds today's posts only)
+#   FUTURE_DAY      two days from now                (before: it holds every post)
+_TODAY = datetime.now(timezone.utc).date()
+_LAST_MONTH_DATE = _TODAY - timedelta(days=30)
+LAST_MONTH = datetime.combine(_LAST_MONTH_DATE, dtime(9, 30), tzinfo=timezone.utc).isoformat()
+LAST_MONTH_DAY = _LAST_MONTH_DATE.isoformat()
+CUTOFF_DAY = (_LAST_MONTH_DATE + timedelta(days=1)).isoformat()
+FUTURE_DAY = (_TODAY + timedelta(days=2)).isoformat()
+EARLIER_DAY = (_TODAY - timedelta(days=400)).isoformat()
+LATER_DAY = (_TODAY - timedelta(days=300)).isoformat()
+YEAR = _TODAY.year
 
 
 class Tok:
@@ -191,10 +207,10 @@ def test_word_search_in_all_scope_pages_without_repeats_or_gaps():
 
 def test_parser_operators_and_words():
     p = parse_search_query('from:mom has:image dinner "two words" -from:bob in:#General -in:random is:pinned '
-                           'before:2026-11-01 after:2026-10-01')
+                           'before:%s after:%s' % (CUTOFF_DAY, LAST_MONTH_DAY))
     assert p.from_users == ["mom"] and p.not_from_users == ["bob"]
     assert p.in_channels == ["general"] and p.not_in_channels == ["random"]
-    assert p.has == ["image"] and p.pinned and p.before == "2026-11-01" and p.after == "2026-10-01"
+    assert p.has == ["image"] and p.pinned and p.before == CUTOFF_DAY and p.after == LAST_MONTH_DAY
     assert p.phrases == [["dinner"], ["two", "words"]] and p.words == ["dinner", "two", "words"]
     assert p.fts_expr == '"dinner" "two words"' and not p.operator_only
     q = parse_search_query("HAS:Link FROM:Mom")
@@ -202,8 +218,8 @@ def test_parser_operators_and_words():
 
 
 def test_parser_refusals():
-    bad = ["has:video", "has:", "is:open", "color:red", "-has:link", "-before:2026-01-01", "before:yesterday",
-           "before:2026-13-40", "after:2026-1-1", "before:2026-01-01 before:2026-02-01", "from:", "in:#",
+    bad = ["has:video", "has:", "is:open", "color:red", "-has:link", "-before:" + EARLIER_DAY, "before:yesterday",
+           "before:%d-13-40" % YEAR, "after:%d-1-1" % YEAR, "before:%s before:%s" % (EARLIER_DAY, LATER_DAY), "from:", "in:#",
            "x:" + "y" * 70] + [" ".join("from:a%d" % i for i in range(11))]
     for q in bad:
         try:
@@ -251,8 +267,8 @@ def test_parser_keeps_times_and_addresses_as_text():
 
 
 def test_legacy_parameters_use_the_same_checks():
-    p = parse_search_query("dinner", from_="mom", has="IMAGE", before="2026-11-01")
-    assert p.from_users == ["mom"] and p.has == ["image"] and p.before == "2026-11-01"
+    p = parse_search_query("dinner", from_="mom", has="IMAGE", before=CUTOFF_DAY)
+    assert p.from_users == ["mom"] and p.has == ["image"] and p.before == CUTOFF_DAY
     for kw in ({"has": "bogus"}, {"before": "nope"}):
         try:
             parse_search_query("dinner", **kw)
@@ -416,7 +432,7 @@ def test_done_when_lines():
         st, page = await env.history(u["member"], hit["source_id"], around_id=hit["id"])
         assert st == 200 and page["found"] and hit["id"] in [x["id"] for x in page["messages"]]
         # in:general before:... returns only accessible channels
-        st, b = await env.search(u["outsider"], q="in:general before:2026-12-01")
+        st, b = await env.search(u["outsider"], q="in:general before:" + FUTURE_DAY)
         assert st == 200 and set(ids_of(b)) >= {m["mom_photo"], m["mom_text"]}
         assert all(r["source_id"] == ch["gen"] for r in b["results"])
         st, b = await env.search(u["outsider"], q="in:secret")
@@ -430,9 +446,9 @@ def test_done_when_lines():
         assert ids_of(b) == [m["priv"]], "an admin reads every channel"
         st, b = await env.search(u["mod"], q="in:secret")
         assert b["results"] == [], "a moderator does not read private channels they are not in"
-        st, b = await env.search(u["outsider"], q="before:2026-11-01")
+        st, b = await env.search(u["outsider"], q="before:" + CUTOFF_DAY)
         assert ids_of(b) == [m["mom_photo"]] and b["operator_only"] is True
-        st, b = await env.search(u["outsider"], q="after:2026-11-01 has:image")
+        st, b = await env.search(u["outsider"], q="after:%s has:image" % CUTOFF_DAY)
         assert ids_of(b) == [m["alice_imgatt"]]
         # an unknown has: value is a 400 with a message
         for q in ("has:video", "color:red", "before:soon"):
