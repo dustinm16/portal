@@ -2506,6 +2506,7 @@
                     <h2>Snapshots</h2>
                     <button class="btn btn-primary" data-action="create-snapshot">Create Snapshot</button>
                 </div>
+                <p id="update-role-note" style="display:none;font-size:0.85rem;color:var(--text-muted);margin:0 0 0.5rem;">Applying an update, creating, restoring and deleting a snapshot are for a superadmin. You can read this page; the buttons are off for your account.</p>
                 <div class="admin-card" style="margin-bottom:2rem;">
                     <div class="sys-table-scroll">
                         <table class="sysmon-table">
@@ -8385,6 +8386,25 @@
             else if (action === 'create-snapshot') createSnapshot();
         });
 
+        // Apply, Restore, Delete and Create Snapshot are for a superadmin (the server refuses an administrator with
+        // 403). The settings route says which one the signed-in account is; until it has answered the buttons stay on.
+        let updatesSuperadmin = true;
+        const UPDATES_SUPERADMIN_ONLY = 'Only a superadmin can do this.';
+
+        async function loadUpdatesRole() {
+            try {
+                const resp = await Portal.fetch('/api/admin/updates/settings');
+                if (resp.ok) updatesSuperadmin = !!(await resp.json()).can_change;
+            } catch (e) { /* the server decides on the click */ }
+            const create = document.querySelector('[data-action="create-snapshot"]');
+            if (create) {
+                create.disabled = !updatesSuperadmin;
+                if (updatesSuperadmin) create.removeAttribute('title'); else create.title = UPDATES_SUPERADMIN_ONLY;
+            }
+            const note = document.getElementById('update-role-note');
+            if (note) note.style.display = updatesSuperadmin ? 'none' : '';
+        }
+
         function renderUpdateCard(component, data) {
             const el = document.getElementById('update-card-' + component);
             if (!el) return;
@@ -8490,7 +8510,10 @@
 
             // Attach click handler to apply button if present
             const btn = el.querySelector('[data-update-component]');
-            if (btn) {
+            if (btn && !updatesSuperadmin) {
+                btn.disabled = true;
+                btn.title = UPDATES_SUPERADMIN_ONLY;
+            } else if (btn) {
                 btn.addEventListener('click', function() {
                     const comp = this.getAttribute('data-update-component');
                     const ver = this.getAttribute('data-update-version') || null;
@@ -8542,6 +8565,7 @@
                 const el = document.getElementById('update-card-' + c);
                 if (el) el.innerHTML = '<div class="loading"><div class="spinner"></div> Checking...</div>';
             });
+            await loadUpdatesRole();
             try {
                 const resp = await Portal.fetch('/api/admin/updates/status');
                 if (!resp.ok) throw new Error('Failed to fetch update status');
@@ -8683,8 +8707,8 @@
                         <td>${escapeHtml(s.size_human || '')}</td>
                         <td>${escapeHtml(s.reason || '')}</td>
                         <td style="white-space:nowrap;">
-                            <button class="range-btn" data-snap-restore="${snapId}">Restore</button>
-                            <button class="range-btn" style="margin-left:4px;" data-snap-delete="${snapId}">Delete</button>
+                            <button class="range-btn" data-snap-restore="${snapId}"${updatesSuperadmin ? '' : ` disabled title="${UPDATES_SUPERADMIN_ONLY}"`}>Restore</button>
+                            <button class="range-btn" style="margin-left:4px;" data-snap-delete="${snapId}"${updatesSuperadmin ? '' : ` disabled title="${UPDATES_SUPERADMIN_ONLY}"`}>Delete</button>
                         </td>
                     </tr>`;
                 }).join('');

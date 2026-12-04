@@ -413,7 +413,8 @@ async def body(tmp):
         check("a non-admin gets 403 and no schema state", resp.status == 403 and "schema" not in resp.text, resp.text[:80])
         who.update(admin=False, role="admin")
         resp = await server.http_admin_updates_status(object())
-        check("an admin role without the scope still gets it", resp.status == 200 and "schema" in json.loads(resp.text))
+        check("an admin role whose credential lacks admin power is refused, with no schema state (1.27.0 fix pass)",
+              resp.status == 403 and "schema" not in resp.text, resp.text[:80])
     finally:
         (server.authenticate_request, server.update_manager.check_all, server.db.get_user_by_id,
          server.db.migration_failures, server.db.migration_failure_total) = saved

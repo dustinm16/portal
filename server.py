@@ -35153,9 +35153,13 @@ async def security_headers_middleware(request: web.Request, handler):
 # Update Manager Handlers
 # =========================================================================
 
-async def _updates_actor(request: web.Request):
+async def _updates_actor(request: web.Request, full_credential: bool = False):
     """(user, error response) for the update routes below: the account's role in the database must be
-    administrator or superadmin (members get 403). A stream key is refused."""
+    administrator or superadmin (members get 403). A stream key is refused.
+
+    With full_credential the credential itself must also carry admin power (the "admin" scope, which a
+    login session has through "*"): a narrowly scoped key or token is refused with 403 whatever the role.
+    The notice and the settings read leave it off: they hand out nothing a scoped key could misuse."""
     token = await authenticate_request(request)
     if not token:
         return None, (_stream_key_refusal(request) or unauthorized_response(request))
@@ -35163,12 +35167,22 @@ async def _updates_actor(request: web.Request):
     role = (user.get("role") or "user") if user else "user"
     if role not in ("admin", "superadmin"):
         return None, web.json_response({"error": "Admin access required"}, status=403)
+    if full_credential and not token.has_scope("admin"):
+        return None, web.json_response({"error": "Admin access required"}, status=403)
     return user, None
+
+
+async def _updates_superadmin(request: web.Request):
+    """(user, error response) for the routes that change the installation (Apply, rollback, snapshot create
+    and delete): the same rule as the backups and the check-mode setting. The account must be a superadmin and the
+    credential must carry admin power, so an administrator's login session (which holds "*") and a superadmin's
+    narrowly scoped key are both refused with 403."""
+    return await _backup_superadmin(request)
 
 
 async def http_admin_updates_status(request: web.Request) -> web.Response:
     """Get cached update status (admin only). Asks GitHub only as the update_check_mode allows."""
-    user, err = await _updates_actor(request)
+    user, err = await _updates_actor(request, full_credential=True)
     if err:
         return err
     try:
@@ -35183,7 +35197,7 @@ async def http_admin_updates_status(request: web.Request) -> web.Response:
 async def http_admin_updates_check(request: web.Request) -> web.Response:
     """Force-refresh update check. An administrator may ask while checks are on; with update_check_mode off only
     a superadmin may (it is the one explicit request left)."""
-    user, err = await _updates_actor(request)
+    user, err = await _updates_actor(request, full_credential=True)
     if err:
         return err
     if await update_manager.get_check_mode() == "off" and user.get("role") != "superadmin":
@@ -35240,13 +35254,9 @@ async def http_admin_updates_settings_put(request: web.Request) -> web.Response:
 
 async def http_admin_updates_apply(request: web.Request) -> web.Response:
     """Start an update job (superadmin only). Body: {component, version?}"""
-    token = await authenticate_request(request)
-    if not token:
-        return unauthorized_response(request)
-    user = await db.get_user_by_id(token.user_id)
-    role = (user.get("role") or "user") if user else "user"
-    if role != "superadmin" and not token.has_scope("*"):
-        return web.json_response({"error": "Superadmin access required"}, status=403)
+    user, err = await _updates_superadmin(request)
+    if err:
+        return err
     try:
         data = await request.json()
     except json.JSONDecodeError:
@@ -35269,14 +35279,9 @@ async def http_admin_updates_apply(request: web.Request) -> web.Response:
 
 async def http_admin_updates_job(request: web.Request) -> web.Response:
     """Get job status and log (admin only)."""
-    token = await authenticate_request(request)
-    if not token:
-        return unauthorized_response(request)
-    if not token.has_scope("admin") and not token.has_scope("*"):
-        user = await db.get_user_by_id(token.user_id)
-        role = (user.get("role") or "user") if user else "user"
-        if role not in ("admin", "superadmin"):
-            return web.json_response({"error": "Admin access required"}, status=403)
+    user, err = await _updates_actor(request, full_credential=True)
+    if err:
+        return err
 
     job_id = request.match_info.get("id", "")
     job = update_manager.get_job(job_id)
@@ -35287,14 +35292,9 @@ async def http_admin_updates_job(request: web.Request) -> web.Response:
 
 async def http_admin_updates_snapshots_list(request: web.Request) -> web.Response:
     """List snapshots (admin only)."""
-    token = await authenticate_request(request)
-    if not token:
-        return unauthorized_response(request)
-    if not token.has_scope("admin") and not token.has_scope("*"):
-        user = await db.get_user_by_id(token.user_id)
-        role = (user.get("role") or "user") if user else "user"
-        if role not in ("admin", "superadmin"):
-            return web.json_response({"error": "Admin access required"}, status=403)
+    user, err = await _updates_actor(request, full_credential=True)
+    if err:
+        return err
     try:
         snapshots = await update_manager.list_snapshots()
         return web.json_response({"snapshots": snapshots})
@@ -35304,15 +35304,10 @@ async def http_admin_updates_snapshots_list(request: web.Request) -> web.Respons
 
 
 async def http_admin_updates_snapshots_create(request: web.Request) -> web.Response:
-    """Create a manual snapshot (admin only). Body: {reason?}"""
-    token = await authenticate_request(request)
-    if not token:
-        return unauthorized_response(request)
-    if not token.has_scope("admin") and not token.has_scope("*"):
-        user = await db.get_user_by_id(token.user_id)
-        role = (user.get("role") or "user") if user else "user"
-        if role not in ("admin", "superadmin"):
-            return web.json_response({"error": "Admin access required"}, status=403)
+    """Create a manual snapshot (superadmin only: it runs git and copies the database). Body: {reason?}"""
+    user, err = await _updates_superadmin(request)
+    if err:
+        return err
     try:
         data = await request.json()
         reason = (data.get("reason") or "manual").strip()[:200]
@@ -35329,13 +35324,9 @@ async def http_admin_updates_snapshots_create(request: web.Request) -> web.Respo
 
 async def http_admin_updates_snapshots_delete(request: web.Request) -> web.Response:
     """Delete a snapshot (superadmin only)."""
-    token = await authenticate_request(request)
-    if not token:
-        return unauthorized_response(request)
-    user = await db.get_user_by_id(token.user_id)
-    role = (user.get("role") or "user") if user else "user"
-    if role != "superadmin" and not token.has_scope("*"):
-        return web.json_response({"error": "Superadmin access required"}, status=403)
+    user, err = await _updates_superadmin(request)
+    if err:
+        return err
 
     snap_id = request.match_info.get("id", "")
     try:
@@ -35350,13 +35341,9 @@ async def http_admin_updates_snapshots_delete(request: web.Request) -> web.Respo
 
 async def http_admin_updates_rollback(request: web.Request) -> web.Response:
     """Start a rollback job (superadmin only). Body: {snapshot_id}"""
-    token = await authenticate_request(request)
-    if not token:
-        return unauthorized_response(request)
-    user = await db.get_user_by_id(token.user_id)
-    role = (user.get("role") or "user") if user else "user"
-    if role != "superadmin" and not token.has_scope("*"):
-        return web.json_response({"error": "Superadmin access required"}, status=403)
+    user, err = await _updates_superadmin(request)
+    if err:
+        return err
     try:
         data = await request.json()
     except json.JSONDecodeError:
@@ -35375,14 +35362,9 @@ async def http_admin_updates_rollback(request: web.Request) -> web.Response:
 
 async def http_admin_updates_history(request: web.Request) -> web.Response:
     """Get update history (admin only)."""
-    token = await authenticate_request(request)
-    if not token:
-        return unauthorized_response(request)
-    if not token.has_scope("admin") and not token.has_scope("*"):
-        user = await db.get_user_by_id(token.user_id)
-        role = (user.get("role") or "user") if user else "user"
-        if role not in ("admin", "superadmin"):
-            return web.json_response({"error": "Admin access required"}, status=403)
+    user, err = await _updates_actor(request, full_credential=True)
+    if err:
+        return err
     try:
         try:
             limit = int(request.query.get("limit", 50))
