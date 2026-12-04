@@ -2275,8 +2275,10 @@ check("1.27.0: the notes say the checksum detects a corrupted or swapped archive
       "does not detect a compromised release" in _n1270_raw and "This is not anonymity" in _n1270_raw
       and not re.search(r"end-to-end|no third part|anonymous request", _n1270_raw, re.I))
 check("1.27.0: the notes carry no emoji", not re.search("[\U0001F000-\U0001FFFF\u2600-\u27BF]", _n1270_raw))
-check("1.27.0: the upgrade-notes pending files are gone and nothing refers to them",
-      not list((ROOT / "docs" / "upgrade-notes").glob("pending-*.md")))
+check("1.27.0: the upgrade-notes pending files are gone and no test or document refers to them",
+      not list((ROOT / "docs" / "upgrade-notes").glob("pending-*.md"))
+      and not any(("pending-updates" + ".md") in p.read_text(encoding="utf-8") or ("pending-schema" + ".md") in p.read_text(encoding="utf-8")
+                  for p in list((ROOT / "tests").glob("*.py")) + list((ROOT / "docs").rglob("*.md")) + [ROOT / "README.md", ROOT / "CHANGELOG.md"]))
 check("1.27.0: the notes say where the old README anchors went",
       "README.md#upgrade-notes-for-1240" in _n1270_raw and "docs/upgrade-notes/v1.24.0.md" in _n1270_raw)
 check("1.27.0: docs/API.md and /api-docs describe the schema key of the status answer",
