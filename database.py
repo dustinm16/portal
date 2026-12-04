@@ -1605,14 +1605,24 @@ def migration_error_tolerated(statement: str, exc: BaseException) -> bool:
     return False
 
 
+def migration_error_text(exc: BaseException) -> str:
+    """The message of an error from a schema step, safe to store and log. SQLite's own messages name
+    objects, but a TEXT cell that is not valid UTF-8 raises "Could not decode to UTF-8 column 'k' with
+    text '<the cell>'": the text is cut at " with text " and the column name stays."""
+    text = " ".join(str(exc).split())
+    cut = text.find(" with text ")
+    return text[:cut] if cut >= 0 else text
+
+
 def migration_failure_entry(exc: BaseException, index: Optional[int] = None,
                             step: Optional[str] = None, statement: str = "") -> dict:
     """What is kept of one failed schema change: where, the start of the statement, the error.
-    The message of an error from SQLite names objects, never values; any other error is kept by
-    its class only, because its text could hold a row's data."""
+    The message of an error from SQLite names objects, never values (a cell that cannot be decoded is
+    cut out of it, see migration_error_text); any other error is kept by its class only, because its text
+    could hold a row's data."""
     text = " ".join((statement or "").split())[:MIGRATION_STATEMENT_CHARS]
     if isinstance(exc, sqlite3.Error):
-        err = f"{type(exc).__name__}: {' '.join(str(exc).split())[:MIGRATION_ERROR_CHARS]}"
+        err = f"{type(exc).__name__}: {migration_error_text(exc)[:MIGRATION_ERROR_CHARS]}"
     else:
         err = type(exc).__name__
     return {"index": index, "step": step, "statement": text, "error": err}
@@ -1845,7 +1855,7 @@ class Database:
                 logger.warning("Stream chat channels left by deleted accounts were made private (administrators "
                                "can read or delete them): " + ", ".join(f"{r['id']}:{r['name']}" for r in fresh[:50]))
         except Exception as e:
-            logger.warning(f"Orphaned stream channel check skipped: {type(e).__name__}: {e}")
+            logger.warning(f"Orphaned stream channel check skipped: {type(e).__name__}: {migration_error_text(e)}")
             self._note_migration_failure(e, step="_migrate_orphaned_stream_channels")
 
     async def _migrate_reaction_anonymous(self) -> None:
@@ -1874,7 +1884,7 @@ class Database:
             if marked:
                 logger.info(f"Marked {marked} existing reaction(s) of anonymous members as anonymous")
         except Exception as e:
-            logger.warning(f"Reaction anonymity migration failed, it runs again at the next start: {e}")
+            logger.warning(f"Reaction anonymity migration failed, it runs again at the next start: {migration_error_text(e)}")
             self._note_migration_failure(e, step="_migrate_reaction_anonymous")
             try:
                 await self._connection.rollback()
@@ -1936,7 +1946,7 @@ class Database:
             if cleared:
                 logger.info(f"Recording flag clean-up: removed the stored flag from {cleared} member connection(s)")
         except Exception as e:
-            logger.warning(f"Recording flag clean-up failed, it runs again at the next start: {e}")
+            logger.warning(f"Recording flag clean-up failed, it runs again at the next start: {migration_error_text(e)}")
             self._note_migration_failure(e, step="_migrate_member_recording_flags")
             try:
                 await self._connection.rollback()
@@ -1957,7 +1967,7 @@ class Database:
                 "SELECT id, ip_address, expires_at, source FROM blocked_ips ORDER BY id")
             rows = [dict(r) for r in await cursor.fetchall()]
         except Exception as e:
-            logger.warning(f"Block list normalisation skipped: {e}")
+            logger.warning(f"Block list normalisation skipped: {migration_error_text(e)}")
             self._note_migration_failure(e, step="_migrate_blocked_ips_canonical")
             return
         groups: dict[str, list[dict]] = {}
@@ -2104,7 +2114,7 @@ class Database:
         except Exception as e:
             err_lower = str(e).lower()
             if "no such table" not in err_lower:
-                logger.warning(f"TOTP/backup code migration error: {e}")
+                logger.warning(f"TOTP/backup code migration error: {migration_error_text(e)}")
                 self._note_migration_failure(e, step="_migrate_totp_and_backup_codes")
 
     async def _migrate_service_logs_fk(self) -> None:
@@ -2222,7 +2232,7 @@ class Database:
             finally:
                 await conn.execute("PRAGMA foreign_keys = ON")
         except Exception as e:
-            logger.warning(f"webhooks migration failed: {e}")
+            logger.warning(f"webhooks migration failed: {migration_error_text(e)}")
             self._note_migration_failure(e, step="_migrate_webhooks_owner_nullable")
 
     async def _migrate_recordings_connections(self) -> None:
@@ -2303,7 +2313,7 @@ class Database:
             await conn.execute("CREATE INDEX IF NOT EXISTS idx_recordings_created_at ON recordings(created_at)")
             await conn.commit()
         except Exception as e:
-            logger.warning(f"recordings migration failed: {e}")
+            logger.warning(f"recordings migration failed: {migration_error_text(e)}")
             self._note_migration_failure(e, step="_migrate_recordings_connections")
 
     async def _migrate_stream_bans_anonymous(self) -> None:
@@ -2367,7 +2377,7 @@ class Database:
                 "ON stream_bans(stream_id, user_id) WHERE anonymous = 0")
             await conn.commit()
         except Exception as e:
-            logger.warning(f"stream_bans migration failed: {e}")
+            logger.warning(f"stream_bans migration failed: {migration_error_text(e)}")
             self._note_migration_failure(e, step="_migrate_stream_bans_anonymous")
             try:
                 await conn.rollback()
@@ -2829,7 +2839,7 @@ class Database:
                 logging.getLogger("portal.database").info(
                     "Relabelled %d stored activity row(s) of non-public streams", total)
         except Exception as e:
-            logging.getLogger("portal.database").warning("Relabelling private stream activity failed: %s", e)
+            logging.getLogger("portal.database").warning("Relabelling private stream activity failed: %s", migration_error_text(e))
             self._note_migration_failure(e, step="_relabel_private_stream_activity_at_start")
 
     async def _migrate_private_stream_keys(self) -> None:
@@ -2890,7 +2900,7 @@ class Database:
                          f"scrubbed {scrubbed} go-live notification(s)")
         except Exception as e:
             await self._connection.rollback()
-            log.warning(f"Private stream key rotation failed (will retry next start): {e}")
+            log.warning(f"Private stream key rotation failed (will retry next start): {migration_error_text(e)}")
             self._note_migration_failure(e, step="_migrate_private_stream_keys")
 
     async def _migrate_encrypt_extended_data(self) -> None:

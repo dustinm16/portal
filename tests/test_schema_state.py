@@ -273,6 +273,30 @@ async def body(tmp):
           e["step"] == "_migrate_demo" and e["index"] is None and e["error"] == "ValueError" and "12345" not in json.dumps(e), str(e))
     await close(d)
 
+    # a cell that is not valid UTF-8: SQLite's decode error carries the cell text, which must not be kept
+    d = await connect(os.path.join(tmp, "utf8.db"))
+    d.migration_failures, d.migration_failure_total = [], 0
+    secret = "secret-ip-9f3a"
+    await d._connection.execute(
+        "INSERT INTO blocked_ips (ip_address) VALUES (CAST(X'" + (secret.encode() + b"\xff\xfe").hex() + "' AS TEXT))")
+    await d._connection.commit()
+    cap = capture("portal.database")
+    await d._migrate_blocked_ips_canonical()
+    e = d.migration_failures[0] if d.migration_failures else {}
+    records = " ".join(r.getMessage() for r in cap.records)
+    release(cap)
+    await d._store_migration_failures()
+    stored = await d.get_setting(database.MIGRATION_FAILURES_SETTING) or ""
+    check("a cell that is not UTF-8 gives the real decode error (the test makes the case it claims)",
+          "Could not decode" in e.get("error", "") and "ip_address" in e.get("error", ""), str(e))
+    check("the decode error keeps the column name and not the cell text, in the entry, the setting and the log",
+          secret not in json.dumps(e) and secret not in stored and secret not in records and "with text" not in json.dumps(e)
+          and "with text" not in records and "ip_address" in records and len(cap.records) >= 1, (str(e), records))
+    check("migration_error_text cuts at ' with text ' and leaves other messages alone",
+          database.migration_error_text(Exception("Could not decode to UTF-8 column 'k' with text 'abc  def'"))
+          == "Could not decode to UTF-8 column 'k'" and database.migration_error_text(Exception("no such table: x")) == "no such table: x")
+    await close(d)
+
     # ---- dev builds: one definition of "older" ---------------------------------------------
     p4 = os.path.join(tmp, "dev.db")
     d = await connect(p4)
