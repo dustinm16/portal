@@ -11,6 +11,7 @@ import base64
 import hashlib
 import ipaddress
 import os
+import re
 import stat
 import time
 from datetime import datetime, timezone, timedelta
@@ -19,6 +20,7 @@ from typing import Optional, Sequence
 from config import Config
 import recording_paths
 import chat_uploads
+import schema_state
 import secevents
 import ipguard
 import chat_search
@@ -1556,6 +1558,66 @@ def _casefold_or_none(value):
     return value.casefold() if isinstance(value, str) else value
 
 
+# --- Schema changes that fail at start -------------------------------------------------------
+# A statement of MIGRATIONS is run at every start, so "already there" is the normal answer for
+# most of them. That answer is accepted only when it names the very object the statement makes:
+# a substring match on "already exists" would also swallow an unrelated failure (a trigger or a
+# renamed table reporting another object, a typo that makes a column twice in a new table).
+_IDENT = r"""(?:"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]|'(?:[^']|'')*'|[^\s(.,;"`\[']+)"""
+_QUALIFIED = r"(?:" + _IDENT + r"\s*\.\s*)?(" + _IDENT + r")"
+_ALTER_ADD_RE = re.compile(
+    r"^\s*ALTER\s+TABLE\s+" + _QUALIFIED + r"\s+ADD\s+(?:COLUMN\s+)?(" + _IDENT + r")", re.IGNORECASE)
+_CREATE_OBJ_RE = re.compile(
+    r"^\s*CREATE\s+(?:UNIQUE\s+)?(?:VIRTUAL\s+)?(INDEX|TABLE|TRIGGER|VIEW)\s+(?:IF\s+NOT\s+EXISTS\s+)?"
+    + _QUALIFIED, re.IGNORECASE)
+_SQL_COMMENT_RE = re.compile(r"/\*.*?\*/|--[^\n]*", re.DOTALL)
+MIGRATION_FAILURE_KEEP = 20          # failures kept in the setting and shown to an administrator
+MIGRATION_STATEMENT_CHARS = 120      # how much of a statement is kept (never any row data)
+MIGRATION_ERROR_CHARS = 200
+MIGRATION_FAILURES_SETTING = "schema_migration_failures"
+
+
+def _bare_name(name: str) -> str:
+    """An object or column name as SQLite prints it, compared without quotes and case."""
+    return re.sub(r"[\"`'\[\]]", "", name).strip().lower()
+
+
+def migration_error_tolerated(statement: str, exc: BaseException) -> bool:
+    """True when ``exc`` only says that what ``statement`` creates is already there.
+
+    ``ALTER TABLE t ADD COLUMN c`` tolerates "duplicate column name: c" and
+    ``CREATE [UNIQUE|VIRTUAL] INDEX|TABLE|TRIGGER|VIEW n`` tolerates "<kind> n already exists",
+    both only from SQLite itself and only for the same column or object name (quotes, a schema
+    prefix, case and comments in the statement do not matter). Anything else, including the same
+    words for another object, is a failure."""
+    if not isinstance(exc, sqlite3.OperationalError):
+        return False
+    msg = " ".join(str(exc).split()).lower()
+    text = _SQL_COMMENT_RE.sub(" ", statement or "")
+    m = _ALTER_ADD_RE.match(text)
+    if m:
+        return msg == "duplicate column name: " + _bare_name(m.group(2))
+    m = _CREATE_OBJ_RE.match(text)
+    if m:
+        kind = m.group(1).lower()
+        if msg.startswith(kind + " ") and msg.endswith(" already exists"):
+            return _bare_name(msg[len(kind) + 1:-len(" already exists")]) == _bare_name(m.group(2))
+    return False
+
+
+def migration_failure_entry(exc: BaseException, index: Optional[int] = None,
+                            step: Optional[str] = None, statement: str = "") -> dict:
+    """What is kept of one failed schema change: where, the start of the statement, the error.
+    The message of an error from SQLite names objects, never values; any other error is kept by
+    its class only, because its text could hold a row's data."""
+    text = " ".join((statement or "").split())[:MIGRATION_STATEMENT_CHARS]
+    if isinstance(exc, sqlite3.Error):
+        err = f"{type(exc).__name__}: {' '.join(str(exc).split())[:MIGRATION_ERROR_CHARS]}"
+    else:
+        err = type(exc).__name__
+    return {"index": index, "step": step, "statement": text, "error": err}
+
+
 class Database:
     """Async database operations for Open Relay Portal."""
 
@@ -1572,6 +1634,15 @@ class Database:
         self.live_recording_files: set[str] = set()
         # Folder holding chat uploads (a test points this at a temporary folder).
         self.chat_upload_dir: str = str(chat_uploads.DEFAULT_DIR)
+        # Schema changes that failed at the last start (the FIRST MIGRATION_FAILURE_KEEP of
+        # them: the first is usually the cause of the rest) and how many failed in all;
+        # filled by _run_migrations.
+        self.migration_failures: list = []
+        self.migration_failure_total: int = 0
+        # Version of the running code (set by the server before connect()); with it the start
+        # can tell that older code runs on a newer database, where failed statements are expected.
+        self.running_version: Optional[str] = None
+        self._older_than_database: bool = False
 
     async def connect(self) -> None:
         """Initialize database connection and schema."""
@@ -1598,15 +1669,21 @@ class Database:
 
     async def _run_migrations(self) -> None:
         """Run database migrations for schema updates."""
-        for migration in MIGRATIONS:
+        self.migration_failures = []
+        self.migration_failure_total = 0
+        try:
+            self._older_than_database = await schema_state.is_older(self, self.running_version)
+        except Exception:
+            self._older_than_database = False
+        for index, migration in enumerate(MIGRATIONS):
             try:
                 await self._connection.execute(migration)
                 await self._connection.commit()
             except Exception as e:
-                err_msg = str(e).lower()
-                if "already exists" not in err_msg and "duplicate column" not in err_msg:
-                    logger.warning(f"Migration skipped (non-duplicate error): {e}")
-                # Column/table/index already exists — expected on re-run
+                # "Already there" for the very object the statement makes is expected on a re-run;
+                # anything else is kept and shown (see _note_migration_failure).
+                if not migration_error_tolerated(migration, e):
+                    self._note_migration_failure(e, index=index, statement=migration)
 
         # Fix service_logs FK to reference services instead of managed_services
         await self._migrate_service_logs_fk()
@@ -1670,6 +1747,40 @@ class Database:
 
         # One-time: reactions of members who are anonymous now are marked anonymous
         await self._migrate_reaction_anonymous()
+
+        await self._store_migration_failures()
+
+    def _note_migration_failure(self, exc: BaseException, index: Optional[int] = None,
+                                step: Optional[str] = None, statement: str = "") -> None:
+        """Keep one failed schema change for the admin page and log it at ERROR. The portal
+        still starts (an index that could not be made must not lock the operator out)."""
+        entry = migration_failure_entry(exc, index=index, step=step, statement=statement)
+        self.migration_failure_total += 1
+        if len(self.migration_failures) < MIGRATION_FAILURE_KEEP:
+            self.migration_failures.append(entry)
+        where = f"statement {index}" if index is not None else f"step {step}"
+        # Older code on a newer database meets tables and columns it does not know: expected there
+        level = logging.WARNING if self._older_than_database else logging.ERROR
+        logger.log(level, "Schema change failed at start (%s): %s | %s%s", where, entry["error"],
+                   entry["statement"],
+                   " (expected while this older release runs on a newer database)" if self._older_than_database else "")
+
+    async def _store_migration_failures(self) -> None:
+        """Write this start's failures to the settings, or remove the entry on a clean start."""
+        try:
+            if self.migration_failures:
+                logger.log(logging.WARNING if self._older_than_database else logging.ERROR,
+                           "%d schema change(s) failed at this start; the portal keeps running. "
+                           "See the Updates tab or the setting %s.",
+                           self.migration_failure_total, MIGRATION_FAILURES_SETTING)
+                await self.set_setting(MIGRATION_FAILURES_SETTING, json.dumps(
+                    {"total": self.migration_failure_total, "items": self.migration_failures}))
+            else:
+                await self._connection.execute("DELETE FROM settings WHERE key = ?",
+                                               (MIGRATION_FAILURES_SETTING,))
+                await self._connection.commit()
+        except Exception as e:
+            logger.warning(f"Could not store the schema change failures: {type(e).__name__}")
 
     async def _migrate_orphaned_stream_channels(self) -> None:
         """Make the chat channels that deleting a user left behind private, and list them (idempotent).
@@ -1735,6 +1846,7 @@ class Database:
                                "can read or delete them): " + ", ".join(f"{r['id']}:{r['name']}" for r in fresh[:50]))
         except Exception as e:
             logger.warning(f"Orphaned stream channel check skipped: {type(e).__name__}: {e}")
+            self._note_migration_failure(e, step="_migrate_orphaned_stream_channels")
 
     async def _migrate_reaction_anonymous(self) -> None:
         """Mark the existing reactions of every member who chats anonymously at this moment as
@@ -1763,6 +1875,7 @@ class Database:
                 logger.info(f"Marked {marked} existing reaction(s) of anonymous members as anonymous")
         except Exception as e:
             logger.warning(f"Reaction anonymity migration failed, it runs again at the next start: {e}")
+            self._note_migration_failure(e, step="_migrate_reaction_anonymous")
             try:
                 await self._connection.rollback()
             except Exception:
@@ -1824,6 +1937,7 @@ class Database:
                 logger.info(f"Recording flag clean-up: removed the stored flag from {cleared} member connection(s)")
         except Exception as e:
             logger.warning(f"Recording flag clean-up failed, it runs again at the next start: {e}")
+            self._note_migration_failure(e, step="_migrate_member_recording_flags")
             try:
                 await self._connection.rollback()
             except Exception:
@@ -1844,6 +1958,7 @@ class Database:
             rows = [dict(r) for r in await cursor.fetchall()]
         except Exception as e:
             logger.warning(f"Block list normalisation skipped: {e}")
+            self._note_migration_failure(e, step="_migrate_blocked_ips_canonical")
             return
         groups: dict[str, list[dict]] = {}
         for r in rows:
@@ -1990,6 +2105,7 @@ class Database:
             err_lower = str(e).lower()
             if "no such table" not in err_lower:
                 logger.warning(f"TOTP/backup code migration error: {e}")
+                self._note_migration_failure(e, step="_migrate_totp_and_backup_codes")
 
     async def _migrate_service_logs_fk(self) -> None:
         """Fix service_logs FK: managed_services(id) -> services(id)."""
@@ -2107,6 +2223,7 @@ class Database:
                 await conn.execute("PRAGMA foreign_keys = ON")
         except Exception as e:
             logger.warning(f"webhooks migration failed: {e}")
+            self._note_migration_failure(e, step="_migrate_webhooks_owner_nullable")
 
     async def _migrate_recordings_connections(self) -> None:
         """Rebuild recordings so a recording can belong to a user connection (SSH sessions).
@@ -2187,6 +2304,7 @@ class Database:
             await conn.commit()
         except Exception as e:
             logger.warning(f"recordings migration failed: {e}")
+            self._note_migration_failure(e, step="_migrate_recordings_connections")
 
     async def _migrate_stream_bans_anonymous(self) -> None:
         """Rebuild stream_bans without UNIQUE(stream_id, user_id).
@@ -2250,6 +2368,7 @@ class Database:
             await conn.commit()
         except Exception as e:
             logger.warning(f"stream_bans migration failed: {e}")
+            self._note_migration_failure(e, step="_migrate_stream_bans_anonymous")
             try:
                 await conn.rollback()
             except Exception:
@@ -2711,6 +2830,7 @@ class Database:
                     "Relabelled %d stored activity row(s) of non-public streams", total)
         except Exception as e:
             logging.getLogger("portal.database").warning("Relabelling private stream activity failed: %s", e)
+            self._note_migration_failure(e, step="_relabel_private_stream_activity_at_start")
 
     async def _migrate_private_stream_keys(self) -> None:
         """Rotate the playback key of every private stream and strip the key from
@@ -2771,6 +2891,7 @@ class Database:
         except Exception as e:
             await self._connection.rollback()
             log.warning(f"Private stream key rotation failed (will retry next start): {e}")
+            self._note_migration_failure(e, step="_migrate_private_stream_keys")
 
     async def _migrate_encrypt_extended_data(self) -> None:
         """Encrypt plaintext notifications, automod rules config, and audit log details."""

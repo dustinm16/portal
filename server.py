@@ -165,6 +165,7 @@ import vod_staging
 import vod_play
 import automod
 import chat_search
+import schema_state
 import secevents
 import apikey_policy
 import webhook_formats
@@ -35172,7 +35173,8 @@ async def http_admin_updates_status(request: web.Request) -> web.Response:
         return err
     try:
         data = await update_manager.check_all(force=False)
-        return web.json_response(data)
+        # a copy: check_all hands out its cached dict
+        return web.json_response({**data, "schema": schema_state.public_status(db)})
     except Exception as e:
         logger.error(f"Failed to get update status: {e}")
         return web.json_response({"error": "Failed to get update status"}, status=500)
@@ -36220,8 +36222,21 @@ class PortalServer:
             logger.warning("PORTAL_STAGE_MODE is on: staged test instance, host side effects are disabled")
 
         # Initialize database
+        # The running version is known before the migrations run, so a failed schema change on
+        # a newer database is worded as expected (see schema_state)
+        try:
+            _running_version = await update_manager._get_portal_version()
+        except Exception:
+            _running_version = None
+        db.running_version = _running_version
         await db.connect()
         logger.info(f"Database connected: {Config.DATABASE_PATH}")
+
+        # Record which release runs on this database (and warn when it is an older one)
+        try:
+            await schema_state.record_start(db, _running_version)
+        except Exception as e:
+            logger.warning(f"Could not record the portal version in the database: {type(e).__name__}")
 
         # Probe nice/ionice once, off the event loop, so no later spawn has to.
         await asyncio.to_thread(_media_warm)

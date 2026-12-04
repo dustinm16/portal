@@ -2632,6 +2632,7 @@
     <script src="/static/js/maintenance-admin.js?v=2"></script>
     <script src="/static/js/block-ref-admin.js?v=1"></script>
     <script src="/static/js/rbrowser-admin.js?v=1"></script>
+    <script src="/static/js/schema-admin.js?v=1"></script>
     <script>
         // Tab switching
         function showTab(tabName, evt) {
@@ -8549,6 +8550,7 @@
                     renderUpdateCard(c, data[c] || {});
                 });
                 renderUpdateExtras(data);
+                if (window.renderSchemaNotice) window.renderSchemaNotice(data.schema);
             } catch (e) {
                 ['portal', 'pip', 'mediamtx', 'system'].forEach(c => {
                     const el = document.getElementById('update-card-' + c);
