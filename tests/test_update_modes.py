@@ -335,6 +335,8 @@ async def main():
     notice = (await um.update_notice())
     check("the notice reads the cache: available, version, security", notice["available"] and notice["version"] == "1.27.0"
           and notice["security"] is True and total() == 0, notice)
+    check("the notice answer is exactly available, version, security and checked_at (the running version is not in it)",
+          set(notice) == {"available", "version", "security", "checked_at"}, notice)
     reset_hits()
     await um.check_all(force=True, explicit=True)
     check("the command-line check (explicit) asks in every mode", total() == 3, hits)
@@ -711,6 +713,33 @@ async def main():
     g("commit", "-q", "-am", "two")
     check("with .git, a commit past the tag is described by git, not by VERSION",
           (await um._get_portal_version()).startswith("v7.7.7-1-g"), await um._get_portal_version())
+    # a git that hangs: the start-time read has a short budget and falls back to the VERSION file
+    fakebin = tmp / "fakebin"
+    fakebin.mkdir()
+    (fakebin / "git").write_text("#!/bin/sh\nexec sleep 30\n")
+    (fakebin / "git").chmod(0o755)
+    old_path = os.environ["PATH"]
+    os.environ["PATH"] = f"{fakebin}{os.pathsep}{old_path}"
+    um.PORTAL_DIR = repo
+    t0 = asyncio.get_event_loop().time()
+    try:
+        slow = await um._get_portal_version(timeout=2)
+    finally:
+        os.environ["PATH"] = old_path
+    took = asyncio.get_event_loop().time() - t0
+    check("a hanging git: the start-time version read gives up in its budget and answers with the VERSION file value",
+          slow == "v1.0.0" and took < 6, (slow, took))
+    (repo / "VERSION").unlink()
+    os.environ["PATH"] = f"{fakebin}{os.pathsep}{old_path}"
+    try:
+        slow = await um._get_portal_version(timeout=1)
+    finally:
+        os.environ["PATH"] = old_path
+    check("a hanging git and no VERSION file: unknown", slow == "unknown", slow)
+    (repo / "VERSION").write_text("1.0.0\n")
+    import inspect
+    check("PortalServer.start reads the version with a 10 s budget",
+          "_get_portal_version(timeout=10)" in inspect.getsource(server.PortalServer.start))
     um.PORTAL_DIR = nogit
     um._get_portal_version = portal_ver
     try:

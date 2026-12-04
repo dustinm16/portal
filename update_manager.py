@@ -18,7 +18,7 @@ import tempfile
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from time import time
+from time import monotonic, time
 from typing import Optional
 
 from config import Config
@@ -304,28 +304,30 @@ def has_git_checkout() -> bool:
     return False
 
 
-async def _get_portal_version() -> str:
-    """Get the current portal version: git tags in a checkout (authoritative there), else the VERSION file."""
+async def _get_portal_version(timeout: Optional[float] = None) -> str:
+    """Get the current portal version: git tags in a checkout (authoritative there), else the VERSION file.
+
+    `timeout` is a budget in seconds for all the git commands together (the start of the server passes a short
+    one so that a hanging git cannot hold the listener); when it runs out the VERSION file answers. Without it
+    each command may take the usual 120 s."""
     if not has_git_checkout():
         return _read_version_file() or "unknown"
-    rc, out, _ = await _run_cmd(
-        _git_args(["git", "describe", "--tags", "--exact-match", "HEAD"]),
-        cwd=str(PORTAL_DIR),
-    )
-    if rc == 0 and out.strip():
-        return out.strip()
-    rc, out, _ = await _run_cmd(
-        _git_args(["git", "describe", "--tags"]),
-        cwd=str(PORTAL_DIR),
-    )
-    if rc == 0 and out.strip():
-        return out.strip()
-    rc, out, _ = await _run_cmd(
-        _git_args(["git", "rev-parse", "--short", "HEAD"]),
-        cwd=str(PORTAL_DIR),
-    )
-    if rc == 0 and out.strip():
-        return out.strip()
+    deadline = None if timeout is None else monotonic() + timeout
+
+    async def git(args):
+        if deadline is None:
+            return await _run_cmd(_git_args(args), cwd=str(PORTAL_DIR))
+        left = deadline - monotonic()
+        if left <= 0:
+            return -1, "", "version read budget used up"
+        return await _run_cmd(_git_args(args), cwd=str(PORTAL_DIR), timeout=left)
+
+    for args in (["git", "describe", "--tags", "--exact-match", "HEAD"],
+                 ["git", "describe", "--tags"],
+                 ["git", "rev-parse", "--short", "HEAD"]):
+        rc, out, _ = await git(args)
+        if rc == 0 and out.strip():
+            return out.strip()
     return _read_version_file() or "unknown"
 
 
@@ -927,7 +929,6 @@ async def update_notice() -> dict:
     return {
         "available": True,
         "version": last["latest"],
-        "current": running if len(running) <= 40 else "",
         "security": bool(last["security"]),
         "checked_at": last["checked_at"],
     }

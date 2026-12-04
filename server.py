@@ -36207,7 +36207,8 @@ class PortalServer:
         # The running version is known before the migrations run, so a failed schema change on
         # a newer database is worded as expected (see schema_state)
         try:
-            _running_version = await update_manager._get_portal_version()
+            # a short budget: a hanging git must not hold the listener for minutes (the VERSION file answers then)
+            _running_version = await update_manager._get_portal_version(timeout=10)
         except Exception:
             _running_version = None
         db.running_version = _running_version
