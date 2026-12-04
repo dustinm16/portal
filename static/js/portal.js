@@ -1204,6 +1204,16 @@ const NotificationBell = {
     document.head.appendChild(s);
 })();
 
+// Update notice (static/js/update-notice.js): one dismissible line for administrators when the last update check found
+// a newer portal release. It asks /api/me first and does nothing for members; never inside a frame.
+(function () {
+    if (window.self !== window.top || window.UpdateNotice) return;
+    var s = document.createElement('script');
+    s.src = '/static/js/update-notice.js?v=1';
+    s.async = true;
+    document.head.appendChild(s);
+})();
+
 // Auto-init notification bell on pages with navbar (skip login page)
 document.addEventListener('DOMContentLoaded', () => {
     if (document.querySelector('.navbar-user')) {

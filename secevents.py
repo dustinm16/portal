@@ -79,6 +79,7 @@ EVENTS = {
     "cf_ranges_approved": "security",
     "cf_ranges_dismissed": "security",
     "cf_refresh_toggled": "security",
+    "update_check_mode_changed": "security",
     "security_retention_changed": "security",
     "security_events_pruned": "security",
     "rate_limited": "security",
@@ -120,7 +121,7 @@ AGGREGATED = frozenset({
 # administrator's action); without one they take the capped path like any other event.
 CAP_EXEMPT = frozenset({
     "role_changed", "user_deleted", "password_reset", "never_ban_changed", "login_ban_changed", "proxy_limit_changed",
-    "cf_ranges_refreshed", "cf_ranges_reset", "cf_refresh_toggled",
+    "cf_ranges_refreshed", "cf_ranges_reset", "cf_refresh_toggled", "update_check_mode_changed",
     "cf_ranges_approved", "cf_ranges_dismissed",
     "security_retention_changed", "security_events_pruned", "security_log_export",
     "webhook_allow_private", "push_key_reset", "maintenance_changed",

@@ -5,6 +5,7 @@ Usage: python server.py setup
 
 import getpass
 import os
+import re
 import secrets
 import shutil
 import socket
@@ -861,11 +862,62 @@ def _write_env(env_path: Path, config: dict) -> None:
     os.chmod(str(env_path), 0o600)
 
 
-MEDIAMTX_VERSION = "1.9.3"
+# The MediaMTX release setup installs. It must publish checksums.sha256 (v1.13.0 and later do): the download is refused
+# without it. 1.21.3 is the version the portal runs in production.
+MEDIAMTX_VERSION = "1.21.3"
 MEDIAMTX_URL = (
     f"https://github.com/bluenviron/mediamtx/releases/download/"
     f"v{MEDIAMTX_VERSION}/mediamtx_v{MEDIAMTX_VERSION}_linux_amd64.tar.gz"
 )
+
+
+_MEDIAMTX_HEADERS = {"User-Agent": "open-relay-portal-setup"}
+_MEDIAMTX_DOWNLOAD_BASE = "https://github.com"   # a test points it at a loopback fake
+
+
+def _download_capped(request, dest, max_bytes: int):
+    """Read the answer to `request` (at most `max_bytes`) into the file `dest`, or return it as bytes when `dest`
+    is None. A bigger answer raises mediamtx_integrity.IntegrityError."""
+    import urllib.request
+    import mediamtx_integrity
+
+    class _CheckedRedirects(urllib.request.HTTPRedirectHandler):
+        """At most MAX_REDIRECTS hops, https only, only to GitHub's own hosts (the configured base excepted)."""
+        max_redirections = mediamtx_integrity.MAX_REDIRECTS
+
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            if not mediamtx_integrity.redirect_allowed(newurl, (_MEDIAMTX_DOWNLOAD_BASE,)):
+                raise mediamtx_integrity.IntegrityError(
+                    f"the download was sent on to {newurl.split('/')[2][:60] if '//' in newurl else '?'}, "
+                    f"which setup does not follow (only https to GitHub's own hosts)")
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+    # No proxy setting from the environment, no cookies (urllib keeps none here), redirects checked.
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _CheckedRedirects())
+    buf = bytearray()
+    total = 0
+    with opener.open(request, timeout=120) as resp:
+        length = resp.headers.get("Content-Length")
+        if length and length.isdigit() and int(length) > max_bytes:
+            raise mediamtx_integrity.IntegrityError(f"the download is larger than the {max_bytes} bytes accepted")
+        out = open(dest, "wb") if dest is not None else None
+        try:
+            while True:
+                chunk = resp.read(1 << 16)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > max_bytes:
+                    raise mediamtx_integrity.IntegrityError(
+                        f"the download is larger than the {max_bytes} bytes accepted")
+                if out is not None:
+                    out.write(chunk)
+                else:
+                    buf += chunk
+        finally:
+            if out is not None:
+                out.close()
+    return bytes(buf)
 
 
 def install_mediamtx(install_dir: str = "/usr/local/bin", version: str = None) -> bool:
@@ -874,7 +926,12 @@ def install_mediamtx(install_dir: str = "/usr/local/bin", version: str = None) -
     import tempfile
     import urllib.request
 
-    version = version or MEDIAMTX_VERSION
+    version = (version or MEDIAMTX_VERSION).strip()
+    if version[:1] in ("v", "V"):
+        version = version[1:]
+    if not re.match(r"^\d+\.\d+\.\d+$", version):
+        print(f"  ERROR: not a MediaMTX version: {version!r} (expected X.Y.Z)")
+        return False
     url = (
         f"https://github.com/bluenviron/mediamtx/releases/download/"
         f"v{version}/mediamtx_v{version}_linux_amd64.tar.gz"
@@ -888,9 +945,29 @@ def install_mediamtx(install_dir: str = "/usr/local/bin", version: str = None) -
         with tempfile.TemporaryDirectory() as tmpdir:
             tarball = Path(tmpdir) / "mediamtx.tar.gz"
 
-            # Download
-            urllib.request.urlretrieve(url, str(tarball))
-            print(f"  Downloaded ({tarball.stat().st_size // 1024 // 1024} MB)")
+            # Download the archive and the release's checksum file, and compare before anything is unpacked.
+            # This detects a corrupted or swapped archive, not a compromised release (same origin).
+            import mediamtx_integrity
+            name = mediamtx_integrity.archive_name(version)
+            url, checksum_url = mediamtx_integrity.release_urls(_MEDIAMTX_DOWNLOAD_BASE, version)
+            try:
+                checksum_text = _download_capped(
+                    urllib.request.Request(checksum_url, headers=_MEDIAMTX_HEADERS), None,
+                    mediamtx_integrity.MAX_CHECKSUM_BYTES).decode("utf-8", errors="replace")
+            except urllib.error.HTTPError as e:
+                print(f"  ERROR: no {mediamtx_integrity.CHECKSUM_ASSET} for v{version} (HTTP {e.code}); "
+                      f"nothing was installed.")
+                print("  MediaMTX releases before v1.13.0 publish no checksum file; pick a newer version.")
+                return False
+            try:
+                mediamtx_integrity.expected_digest(checksum_text, name)
+                _download_capped(urllib.request.Request(url, headers=_MEDIAMTX_HEADERS), tarball,
+                                 mediamtx_integrity.MAX_ARCHIVE_BYTES)
+                mediamtx_integrity.verify_archive(tarball, name, checksum_text)
+            except mediamtx_integrity.IntegrityError as e:
+                print(f"  ERROR: {e}; nothing was installed.")
+                return False
+            print(f"  Downloaded ({tarball.stat().st_size // 1024 // 1024} MB), SHA-256 matches {mediamtx_integrity.CHECKSUM_ASSET}")
 
             # Extract just the binary
             with tarfile.open(str(tarball), "r:gz") as tar:
@@ -905,7 +982,7 @@ def install_mediamtx(install_dir: str = "/usr/local/bin", version: str = None) -
                 extracted = Path(tmpdir) / members[0].name
 
                 # Install to destination
-                is_root = os.geteuid() == 0
+                is_root = os.geteuid() == 0 or os.access(str(dest.parent), os.W_OK)    # no sudo needed
                 if is_root:
                     shutil.copy2(str(extracted), str(dest))
                     os.chmod(str(dest), 0o755)

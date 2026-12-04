@@ -55,7 +55,7 @@ check("the module script is rbrowser.js with a version",
       '<script type="module" src="/static/js/rbrowser.js?v=6"></script>' in HTML)
 check("portal.css keeps its version and the page's own rules come from rbrowser.css",
       "/static/css/portal.css?v=56" in HTML and "/static/css/rbrowser.css?v=2" in HTML)
-check("portal.js is loaded as a classic script before the module", HTML.index("/static/js/portal.js?v=52") < HTML.index("rbrowser.js"))
+check("portal.js is loaded as a classic script before the module", HTML.index("/static/js/portal.js?v=53") < HTML.index("rbrowser.js"))
 check("the page is not indexed", 'name="robots" content="noindex, nofollow"' in HTML)
 check("no sign-out link (it would pull in the push script)", 'href="/logout"' not in HTML)
 check("the page does not load anything from another host", not re.search(r"""(?:src|href)=["'](?:https?:)?//""", HTML))

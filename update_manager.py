@@ -5,6 +5,7 @@ and rolling back to previous versions.
 """
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -21,6 +22,7 @@ from time import time
 from typing import Optional
 
 from config import Config
+import mediamtx_integrity
 import recording_paths
 import vod_play
 import vod_staging
@@ -33,6 +35,32 @@ SNAPSHOTS_DIR = BACKUPS_DIR / "snapshots"
 HISTORY_FILE = BACKUPS_DIR / "update_history.jsonl"
 GITHUB_PORTAL_REPO = "dustinm16/portal"
 GITHUB_MEDIAMTX_REPO = "bluenviron/mediamtx"
+# Base addresses of the two GitHub hosts the update checks and downloads talk to (a test points them at a loopback fake).
+GITHUB_API = "https://api.github.com"
+GITHUB_DOWNLOAD = "https://github.com"
+# The only request header the portal chooses. A fixed text: aiohttp's own default names the library and Python
+# versions, and nothing here may name the portal's version, its host or its members.
+GITHUB_USER_AGENT = "open-relay-portal-update-check"
+GITHUB_ACCEPT = "application/vnd.github+json"
+# The MediaMTX binary the Update Manager replaces (a test points it at a temporary file).
+MEDIAMTX_DEST = Path("/usr/local/bin/mediamtx")
+
+# When the portal asks GitHub for versions on its own (setting `update_check_mode`):
+#   on_view  an administrator opening the update status asks (cached for CACHE_TTL); the default
+#   daily    the same, and the portal also asks once a day by itself
+#   off      never on its own; only a superadmin's "Check now" or `server.py check-updates` asks
+CHECK_MODE_SETTING = "update_check_mode"
+CHECK_MODES = ("on_view", "daily", "off")
+DEFAULT_CHECK_MODE = "on_view"
+
+# Release notes of the releases that were skipped: how much of the remote text is kept
+MAX_RELEASES = 100
+MAX_BODY_BYTES = 64 << 10
+MAX_NOTES_BYTES = 512 << 10
+MAX_SECTION_BYTES = 8 << 10
+MAX_RELEASE_LIST_BYTES = 4 << 20      # the answer to one /releases?per_page=100 request (a real one is well under 1 MB)
+MAX_LATEST_BYTES = 1 << 20
+CUT_MARK = "\n(cut)"
 
 # Minimal environment for system subprocesses — avoids leaking JWT_SECRET etc. into logs
 _APT_ENV = {
@@ -238,8 +266,48 @@ def _git_args(args: list) -> list:
     return ["git", "-c", f"safe.directory={PORTAL_DIR}"] + args[1:]
 
 
+_VERSION_FILE_RE = re.compile(r'^v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.\-]+)?)$')
+
+
+def _read_version_file() -> str:
+    """The version written in the VERSION file at the installation root ("v1.26.3"), or "" when there is no
+    usable one: one line of semver, nothing else. Read at most 64 bytes."""
+    try:
+        with open(PORTAL_DIR / "VERSION", "rb") as f:
+            raw = f.read(64)
+    except OSError:
+        return ""
+    lines = raw.decode("utf-8", errors="replace").splitlines()
+    m = _VERSION_FILE_RE.match(lines[0].strip()) if lines else None
+    return "v" + m.group(1) if m else ""
+
+
+def has_git_checkout() -> bool:
+    """True when the installation directory is itself the top level of a git repository: it has a `.git` folder that
+    git accepts as a repository (a HEAD file and objects and refs folders), or the `.git` file of a worktree that
+    names an existing folder. An install unpacked inside somebody else's repository has no `.git` of its own, and a stray
+    or empty `.git` is not one either, so git would walk up to the parent's repository: that counts as no git, in
+    the version, Apply, snapshot and rollback alike."""
+    dot = PORTAL_DIR / ".git"
+    try:
+        if dot.is_dir():
+            return (dot / "HEAD").is_file() and (dot / "objects").is_dir() and (dot / "refs").is_dir()
+        if dot.is_file():
+            first = dot.read_text(encoding="utf-8", errors="replace").splitlines()[:1]
+            if first and first[0].startswith("gitdir:"):
+                target = Path(first[0][len("gitdir:"):].strip())
+                if not target.is_absolute():
+                    target = PORTAL_DIR / target
+                return target.is_dir()
+    except OSError:
+        return False
+    return False
+
+
 async def _get_portal_version() -> str:
-    """Get current portal version from git tags."""
+    """Get the current portal version: git tags in a checkout (authoritative there), else the VERSION file."""
+    if not has_git_checkout():
+        return _read_version_file() or "unknown"
     rc, out, _ = await _run_cmd(
         _git_args(["git", "describe", "--tags", "--exact-match", "HEAD"]),
         cwd=str(PORTAL_DIR),
@@ -258,7 +326,7 @@ async def _get_portal_version() -> str:
     )
     if rc == 0 and out.strip():
         return out.strip()
-    return "unknown"
+    return _read_version_file() or "unknown"
 
 
 async def _get_mediamtx_version() -> str:
@@ -284,54 +352,349 @@ async def _get_mediamtx_version() -> str:
 # Update checks
 # ---------------------------------------------------------------------------
 
-async def _check_portal_updates() -> dict:
-    """Check for portal updates via GitHub releases API."""
-    import aiohttp
-    current = await _get_portal_version()
+class NoGitCheckout(RuntimeError):
+    """The installation has no git checkout, so a portal update cannot be applied from the page."""
+
+
+NO_GIT_MESSAGE = ("This installation is not a git checkout (there is no .git folder), so the portal cannot be "
+                  "updated from this page. Download the release from GitHub and install it by hand, or install "
+                  "again with git clone. Nothing was changed.")
+
+
+# The last successful check of the portal's own version, and nothing else of it: what the admin notice reads. Kept in
+# memory and in the setting `update_last_check`, so the notice survives a restart without any request.
+UPDATE_LAST_SETTING = "update_last_check"
+_last_good: Optional[dict] = None       # {"latest": "1.27.0", "security": bool, "checked_at": str}
+_STRICT_VERSION_RE = re.compile(r'^v?(\d{1,6})\.(\d{1,6})\.(\d{1,6})$')
+
+
+def _strict_version(value) -> Optional[tuple]:
+    """(major, minor, patch) of a plain X.Y.Z (a leading v allowed), nothing else: no suffix, no junk, at most 40 characters."""
+    if not isinstance(value, str) or len(value) > 40:
+        return None
+    m = _STRICT_VERSION_RE.match(value)
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3))) if m else None
+
+
+def _clean_last_good(raw) -> Optional[dict]:
+    """The three fields, validated, or None."""
+    if not isinstance(raw, dict):
+        return None
+    ver = _strict_version(raw.get("latest"))
+    checked = raw.get("checked_at")
+    if ver is None or not isinstance(raw.get("security"), bool) or not isinstance(checked, str) or len(checked) > 40:
+        return None
+    return {"latest": "%d.%d.%d" % ver, "security": raw["security"], "checked_at": checked}
+
+
+async def _remember_portal_result(result: dict) -> None:
+    """Keep the answer of a successful check (a failed one never reaches here). A latest tag that is not a plain
+    X.Y.Z leaves no notice."""
+    global _last_good
+    _last_good = _clean_last_good({"latest": result.get("latest"), "security": bool(result.get("security")),
+                                   "checked_at": result.get("checked_at")})
+    if _set_setting is not None:
+        try:
+            await _set_setting(UPDATE_LAST_SETTING, json.dumps(_last_good or {}))
+        except Exception as e:
+            logger.warning("Could not save the last update check: %s", type(e).__name__)
+
+
+async def load_last_check() -> None:
+    """Read the saved last check at start (a missing or unusable value means none)."""
+    global _last_good
+    _last_good = None
+    if _get_setting is None:
+        return
     try:
-        async with aiohttp.ClientSession() as session:
-            url = f"https://api.github.com/repos/{GITHUB_PORTAL_REPO}/releases/latest"
-            async with session.get(url, timeout=aiohttp.ClientTimeout(total=15)) as resp:
-                if resp.status == 200:
-                    data = await resp.json()
-                    latest = data.get("tag_name", "unknown")
-                    raw_url = data.get("html_url", "")
-                    release_url = raw_url if raw_url.startswith("https://github.com/") else ""
+        raw = await _get_setting(UPDATE_LAST_SETTING)
+        _last_good = _clean_last_good(json.loads(raw)) if raw else None
+    except Exception:
+        _last_good = None
 
-                    # Compare by semver, not string equality — otherwise a checkout
-                    # that's ahead of the latest release (e.g. "v1.7.2-3-gabc1234")
-                    # reads as "!= v1.7.2" and the UI offers a downgrade.
-                    cur_v, cur_ahead = _parse_version(current)
-                    lat_v, _ = _parse_version(latest)
-                    if latest in ("unknown", ""):
-                        update_available = False
-                        dev_build = False
-                    elif cur_v and lat_v:
-                        update_available = lat_v > cur_v
-                        dev_build = not update_available and (lat_v < cur_v or cur_ahead > 0)
-                    else:
-                        update_available = latest != current
-                        dev_build = False
 
-                    return {
-                        "current": current,
-                        "latest": latest,
-                        "update_available": update_available,
-                        "dev_build": dev_build,
-                        "release_url": release_url,
-                        "release_notes": data.get("body") or "",
-                    }
-                else:
-                    return {"current": current, "latest": "unknown", "update_available": False,
-                            "error": f"GitHub API returned {resp.status}"}
+class GitHubError(RuntimeError):
+    """GitHub answered with something the portal does not use (status, size)."""
+
+
+def _github_session():
+    """One aiohttp session for GitHub requests. The only header the portal chooses is a fixed User-Agent (and
+    Accept): no version, no host name, no account. No cookie is kept (a dummy jar) and no proxy setting is read from
+    the environment. Redirects are not followed by aiohttp: see _github_request."""
+    import aiohttp
+    if Config.STAGE_MODE:
+        raise GitHubError("update checks are disabled in staged test mode")
+    return aiohttp.ClientSession(headers={"User-Agent": GITHUB_USER_AGENT, "Accept": GITHUB_ACCEPT},
+                                 cookie_jar=aiohttp.DummyCookieJar(), trust_env=False)
+
+
+class RedirectRefused(GitHubError):
+    """GitHub answered with a redirect the portal does not follow."""
+
+
+@contextlib.asynccontextmanager
+async def _github_request(session, url: str, timeout):
+    """GET `url`; yields the final response. Redirects are followed by hand: at most MAX_REDIRECTS, https only, only
+    to the GitHub hosts in mediamtx_integrity.REDIRECT_HOSTS (and the configured base addresses); anything else raises
+    RedirectRefused. The fixed headers go along on every hop, nothing else is added."""
+    from urllib.parse import urljoin
+    bases = (GITHUB_API, GITHUB_DOWNLOAD)
+    current = url
+    for _hop in range(mediamtx_integrity.MAX_REDIRECTS + 1):
+        resp = await session.get(current, allow_redirects=False, timeout=timeout)
+        try:
+            if resp.status in (301, 302, 303, 307, 308):
+                location = resp.headers.get("Location", "")
+                target = urljoin(current, location) if location else ""
+                if not target or not mediamtx_integrity.redirect_allowed(target, bases):
+                    from urllib.parse import urlsplit
+                    host = (urlsplit(target).hostname or "?")[:60] if target else "?"
+                    raise RedirectRefused(f"GitHub sent the request on to {host}, which the portal does not follow "
+                                          f"(only https to GitHub's own hosts)")
+                current = target
+                continue
+            yield resp
+            return
+        finally:
+            resp.release()
+    raise RedirectRefused(f"more than {mediamtx_integrity.MAX_REDIRECTS} redirects")
+
+
+async def _github_get_json(session, url: str, max_bytes: int):
+    """GET one GitHub API address and parse the JSON answer; refuses an answer over `max_bytes`."""
+    import aiohttp
+    async with _github_request(session, url, aiohttp.ClientTimeout(total=15)) as resp:
+        if resp.status != 200:
+            raise GitHubError(f"GitHub API returned {resp.status}")
+        if resp.content_length is not None and resp.content_length > max_bytes:
+            raise GitHubError("GitHub answer is larger than the portal accepts")
+        raw = bytearray()
+        async for chunk in resp.content.iter_chunked(1 << 16):
+            raw += chunk
+            if len(raw) > max_bytes:      # counted while reading: a body of any size is never held in full
+                raise GitHubError("GitHub answer is larger than the portal accepts")
+        return await asyncio.to_thread(lambda: json.loads(bytes(raw).decode("utf-8", "replace")))
+
+
+# --- release notes of the skipped releases --------------------------------------------------------------------------
+
+_FENCE_RE = re.compile(r'^ {0,3}(`{3,}|~{3,})')
+_HEADING_STRIP_RE = re.compile(r'[*_`]')
+
+
+_SURROGATES_RE = re.compile('[\ud800-\udfff]')
+
+
+def _scrub(text) -> str:
+    """Remote text as a str that can always be encoded: a lone surrogate (a JSON escape such as \\ud800) becomes U+FFFD."""
+    return _SURROGATES_RE.sub("\ufffd", text) if isinstance(text, str) else ""
+
+
+def _cut_to_bytes(text: str, limit: int) -> tuple:
+    """(the longest start of `text` that fits `limit` bytes of UTF-8 without splitting a character, whether anything
+    was removed). Looks at no more of `text` than `limit` characters can need."""
+    if limit <= 0:
+        return "", bool(text)
+    head = text[:limit + 1]
+    raw = head.encode("utf-8")
+    if len(text) <= limit and len(raw) <= limit:
+        return text, False
+    return raw[:limit].decode("utf-8", "ignore"), True
+
+
+def _cap_text(text: str, limit: int) -> str:
+    """`text` cut to at most `limit` bytes of UTF-8 (the cut marker included), with the marker when anything was
+    removed. When nothing of it fits next to the marker the result is empty, with no marker."""
+    kept, cut = _cut_to_bytes(text, limit)
+    if not cut:
+        return kept
+    kept, _ = _cut_to_bytes(text, limit - len(CUT_MARK.encode("utf-8")))
+    return kept + CUT_MARK if kept else ""
+
+
+def _heading_text(line: str):
+    """The text of an ATX heading line (1 to 6 `#`, at most 3 spaces before them, a space or tab after them, an
+    optional closing run of `#`), or None when the line is not one. Plain string operations: linear in the line."""
+    n_lead = len(line) - len(line.lstrip(" "))
+    if n_lead > 3:
+        return None
+    t = line.strip(" \t")
+    n = len(t) - len(t.lstrip("#"))
+    if not 1 <= n <= 6 or (len(t) > n and t[n] not in " \t"):
+        return None
+    text = t[n:].strip(" \t")
+    stripped = text.rstrip("#")
+    if stripped != text and (not stripped or stripped[-1] in " \t"):
+        text = stripped.strip(" \t")
+    return text
+
+
+def _markdown_sections(body: str) -> list:
+    """[(heading text, section text)] of a markdown body. A heading is a line of 1 to 6 `#` and a text (any level);
+    a section runs to the next heading. Lines inside a fenced code block are never headings. Setext headings
+    (a line underlined with === or ---) are not recognised."""
+    out = []
+    head, lines = None, []
+    fence = None
+    for line in body.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        f = _FENCE_RE.match(line)
+        if fence is not None:
+            if f and f.group(1)[0] == fence[0] and len(f.group(1)) >= len(fence) and not line.strip().strip(fence[0]):
+                fence = None
+            if head is not None:
+                lines.append(line)
+            continue
+        if f:
+            fence = f.group(1)
+            if head is not None:
+                lines.append(line)
+            continue
+        h = _heading_text(line)
+        if h is not None:
+            if head is not None:
+                out.append((head, "\n".join(lines).strip()))
+            head = h
+            lines = []
+            continue
+        if head is not None:
+            lines.append(line)
+    if head is not None:
+        out.append((head, "\n".join(lines).strip()))
+    return out
+
+
+def _norm_heading(text: str) -> str:
+    return " ".join(_HEADING_STRIP_RE.sub("", text).split()).rstrip(":").strip().casefold()
+
+
+def breaking_changes_text(body: str) -> str:
+    """The text under every heading `Breaking changes` (any level, any case) of a release body, joined; "" when none."""
+    parts = [text for head, text in _markdown_sections(body or "")
+             if _norm_heading(head) == "breaking changes" and text]
+    return "\n\n".join(parts)
+
+
+def mentions_security(body: str) -> bool:
+    """True when a heading of the body starts with `Security` (any level, any case)."""
+    return any(_norm_heading(head).startswith("security") for head, _ in _markdown_sections(body or ""))
+
+
+def build_skipped_releases(items, current: str, target: str) -> list:
+    """The releases a jump from `current` to `target` skips, newest first: every release with a version greater than
+    the running one and not greater than the target. `items` is GitHub's list (remote text, treated as untrusted).
+    Each entry: tag, name, published_at, url, body (cut at 64 KB, the whole list at 512 KB, each cut ends with
+    "(cut)"), breaking (text of the Breaking changes section) and security (bool). Drafts and pre-releases are left out.
+    Nothing here is markup: the caller shows every field as text."""
+    cur_v, _ = _parse_version(current)
+    tgt_v, _ = _parse_version(target)
+    if not tgt_v or not isinstance(items, list):
+        return []
+    picked, seen = [], set()
+    for rel in items:
+        if not isinstance(rel, dict) or rel.get("draft") or rel.get("prerelease"):
+            continue
+        tag = _scrub(str(rel.get("tag_name") or ""))[:100]
+        ver, _ = _parse_version(tag)
+        if not ver or tag in seen:
+            continue
+        if cur_v is not None:
+            if not (cur_v < ver <= tgt_v):
+                continue
+        elif ver != tgt_v:      # the running version is unknown: only the target itself can be named
+            continue
+        seen.add(tag)
+        picked.append((ver, _scrub(str(rel.get("published_at") or rel.get("created_at") or ""))[:40], tag, rel))
+    picked.sort(key=lambda t: (t[0], t[1]), reverse=True)
+    out, remaining = [], MAX_NOTES_BYTES
+    for ver, published, tag, rel in picked[:MAX_RELEASES]:
+        body = _scrub(rel.get("body"))
+        raw_url = _scrub(str(rel.get("html_url") or ""))
+        # Cut first, parse after: nothing past the cap is ever parsed, shown or counted. The Breaking changes text and
+        # the security mark come from the kept part only, and the text counts in the same total as the body.
+        limit = max(0, min(MAX_BODY_BYTES, remaining))
+        shown = _cap_text(body, limit)
+        was_cut = _cut_to_bytes(body, limit)[1]
+        kept = shown[:-len(CUT_MARK)] if was_cut and shown.endswith(CUT_MARK) else shown
+        remaining -= len(shown.encode("utf-8"))
+        breaking = breaking_changes_text(kept)
+        breaking = _cap_text(breaking, max(0, min(MAX_SECTION_BYTES, remaining)))
+        remaining -= len(breaking.encode("utf-8"))
+        out.append({
+            "tag": tag,
+            "name": _scrub(str(rel.get("name") or tag))[:200],
+            "published_at": published,
+            "url": raw_url if raw_url.startswith("https://github.com/") else "",
+            "body": shown,
+            "breaking": breaking,
+            "security": mentions_security(kept),
+        })
+    return out
+
+
+async def _check_portal_updates() -> dict:
+    """Check for portal updates via GitHub releases API: one request for the latest release, and when it is newer
+    than the running version one more for the list of releases (the notes of the skipped ones)."""
+    current = await _get_portal_version()
+    git = has_git_checkout()
+    try:
+        async with _github_session() as session:
+            data = await _github_get_json(
+                session, f"{GITHUB_API}/repos/{GITHUB_PORTAL_REPO}/releases/latest", MAX_LATEST_BYTES)
+            latest = data.get("tag_name", "unknown")
+            raw_url = data.get("html_url", "")
+            release_url = raw_url if raw_url.startswith("https://github.com/") else ""
+
+            # Compare by semver, not string equality — otherwise a checkout
+            # that's ahead of the latest release (e.g. "v1.7.2-3-gabc1234")
+            # reads as "!= v1.7.2" and the UI offers a downgrade.
+            cur_v, cur_ahead = _parse_version(current)
+            lat_v, _ = _parse_version(latest)
+            if latest in ("unknown", ""):
+                update_available = False
+                dev_build = False
+            elif cur_v and lat_v:
+                update_available = lat_v > cur_v
+                dev_build = not update_available and (lat_v < cur_v or cur_ahead > 0)
+            else:
+                update_available = latest != current
+                dev_build = False
+
+            body = data.get("body")
+            result = {
+                "current": current,
+                "latest": latest,
+                "update_available": update_available,
+                "dev_build": dev_build,
+                "release_url": release_url,
+                "release_notes": _cap_text(_scrub(body), MAX_BODY_BYTES) if isinstance(body, str) else "",
+                "git": git,
+                "checked_at": _ts(),
+                "releases": [],
+                "security": False,
+            }
+            if update_available:
+                try:
+                    listing = await _github_get_json(
+                        session, f"{GITHUB_API}/repos/{GITHUB_PORTAL_REPO}/releases?per_page={MAX_RELEASES}",
+                        MAX_RELEASE_LIST_BYTES)
+                    if not isinstance(listing, list):
+                        raise GitHubError("GitHub's release list has an unexpected shape")
+                    # the latest release is always part of it, even when the list did not reach it
+                    releases = build_skipped_releases([data] + listing, current, latest)
+                    result["releases"] = releases
+                    result["security"] = any(r["security"] for r in releases)
+                except Exception as e:
+                    result["releases_error"] = str(e)[:200]
+            await _remember_portal_result(result)
+            return result
     except Exception as e:
-        return {"current": current, "latest": "unknown", "update_available": False, "error": str(e)}
+        return {"current": current, "latest": "unknown", "update_available": False, "git": git, "error": str(e)}
 
 
 async def _check_pip_updates() -> dict:
     """Check for outdated pip packages."""
     rc, out, err = await _run_cmd(
-        [sys.executable, "-m", "pip", "list", "--outdated", "--format=json"],
+        [sys.executable, "-m", "pip", "list", "--outdated", "--format=json", "--disable-pip-version-check"],
         timeout=60,
     )
     if rc != 0:
@@ -344,6 +707,7 @@ async def _check_pip_updates() -> dict:
                 for p in packages
             ],
             "count": len(packages),
+            "checked_at": _ts(),
         }
     except (json.JSONDecodeError, KeyError) as e:
         return {"error": f"Failed to parse pip output: {e}", "packages": [], "count": 0}
@@ -351,31 +715,26 @@ async def _check_pip_updates() -> dict:
 
 async def _check_mediamtx_updates() -> dict:
     """Check for MediaMTX updates via GitHub releases API."""
-    import aiohttp
     current = await _get_mediamtx_version()
     try:
-        async with aiohttp.ClientSession() as session:
-            url = f"https://api.github.com/repos/{GITHUB_MEDIAMTX_REPO}/releases/latest"
-            async with session.get(url, timeout=aiohttp.ClientTimeout(total=15)) as resp:
-                if resp.status == 200:
-                    data = await resp.json()
-                    latest_tag = data.get("tag_name", "unknown")
-                    latest = latest_tag.lstrip("v")
-                    raw_url = data.get("html_url", "")
-                    return {
-                        "current": current,
-                        "latest": latest,
-                        "latest_tag": latest_tag,
-                        "update_available": (
-                            current not in ("not installed", "unknown")
-                            and latest != "unknown"
-                            and latest != current
-                        ) or current == "not installed",
-                        "release_url": raw_url if raw_url.startswith("https://github.com/") else "",
-                    }
-                else:
-                    return {"current": current, "latest": "unknown", "update_available": False,
-                            "error": f"GitHub API returned {resp.status}"}
+        async with _github_session() as session:
+            data = await _github_get_json(
+                session, f"{GITHUB_API}/repos/{GITHUB_MEDIAMTX_REPO}/releases/latest", MAX_LATEST_BYTES)
+            latest_tag = data.get("tag_name", "unknown")
+            latest = latest_tag.lstrip("v")
+            raw_url = data.get("html_url", "")
+            return {
+                "current": current,
+                "latest": latest,
+                "latest_tag": latest_tag,
+                "update_available": (
+                    current not in ("not installed", "unknown")
+                    and latest != "unknown"
+                    and latest != current
+                ) or current == "not installed",
+                "release_url": raw_url if raw_url.startswith("https://github.com/") else "",
+                "checked_at": _ts(),
+            }
     except Exception as e:
         return {"current": current, "latest": "unknown", "update_available": False, "error": str(e)}
 
@@ -408,19 +767,86 @@ async def _check_system_updates() -> dict:
     return {"packages": packages, "count": len(packages)}
 
 
-async def check_all(force: bool = False) -> dict:
-    """Run all update checks in parallel. Cache results for 1 hour."""
+# ---------------------------------------------------------------------------
+# When the portal asks GitHub (setting update_check_mode)
+# ---------------------------------------------------------------------------
+
+_get_setting = None     # async (key) -> str | None, bound by server.py; unbound in the command line run
+_set_setting = None     # async (key, value), the same
+
+
+def bind_settings(get_setting, set_setting=None) -> None:
+    """Register the functions that read and write one setting. Called once by server.py."""
+    global _get_setting, _set_setting
+    _get_setting = get_setting
+    _set_setting = set_setting
+
+
+async def get_check_mode() -> str:
+    """The saved update_check_mode. A missing or unknown value is the default (on_view). When the setting cannot
+    be read the answer is "off": an unreadable choice never causes a request to GitHub."""
+    if _get_setting is None:
+        return DEFAULT_CHECK_MODE
+    try:
+        raw = await _get_setting(CHECK_MODE_SETTING)
+    except Exception:
+        return "off"
+    value = (raw or "").strip().lower()
+    return value if value in CHECK_MODES else DEFAULT_CHECK_MODE
+
+
+async def _github_skipped(component: str, previous: dict) -> dict:
+    """What a view shows in mode `off` instead of asking GitHub: the last real answer of this run, or an empty one."""
+    old = previous.get(component)
+    if isinstance(old, dict) and old.get("checked_at"):
+        return {**old, "checks_off": True}
+    if component == "portal":
+        return {"current": await _get_portal_version(), "latest": "unknown", "update_available": False,
+                "git": has_git_checkout(), "checks_off": True}
+    return {"current": await _get_mediamtx_version(), "latest": "unknown", "update_available": False,
+            "checks_off": True}
+
+
+def _keep_if_failed(new, old):
+    """A check that failed does not wipe an answer that was known: the old answer stays, with `last_error`
+    ({"at", "reason"}) beside it. An answer that was never known is kept as the error it is."""
+    if isinstance(new, dict) and new.get("error") and isinstance(old, dict) and old.get("checked_at"):
+        kept = {k: v for k, v in old.items() if k not in ("last_error", "checks_off")}
+        kept["last_error"] = {"at": _ts(), "reason": str(new["error"])[:200]}
+        return kept
+    return new
+
+
+async def _pip_skipped(previous: dict) -> dict:
+    """What a view shows in mode `off` instead of running pip (which asks pypi.org): the last real answer of this run,
+    or an empty one marked as not checked."""
+    old = previous.get("pip")
+    if isinstance(old, dict) and old.get("checked_at"):
+        return {**old, "checks_off": True}
+    return {"packages": [], "count": 0, "checks_off": True}
+
+
+async def check_all(force: bool = False, explicit: bool = False) -> dict:
+    """Run all update checks in parallel. Cache results for 1 hour.
+
+    `force` skips the cache. `explicit` says a person asked (the Check now button of a superadmin, the command
+    line): only then does mode `off` still ask GitHub. Without it, in mode `off` no request goes to GitHub and the
+    portal, MediaMTX and pip entries are the last real answer of this run (or empty, marked `checks_off`). The pip check
+    asks pypi.org, so it follows the same rule; the apt check asks the system's own package sources, as always."""
     cache_key = "check_all"
     now = time()
-    if not force and cache_key in _check_cache:
-        cached = _check_cache[cache_key]
-        if now - cached["ts"] < CACHE_TTL:
-            return cached["data"]
+    mode = await get_check_mode()
+    github = (explicit or mode != "off") and not Config.STAGE_MODE      # a staged instance asks nobody
+    cached = _check_cache.get(cache_key)
+    # An answer made while the checks were off is not reused once they are on again.
+    if not force and cached and now - cached["ts"] < CACHE_TTL and (cached.get("github") or not github):
+        return {**cached["data"], "check_mode": mode}
+    previous = cached["data"] if cached else {}
 
     results = await asyncio.gather(
-        _check_portal_updates(),
-        _check_pip_updates(),
-        _check_mediamtx_updates(),
+        _check_portal_updates() if github else _github_skipped("portal", previous),
+        _check_pip_updates() if github else _pip_skipped(previous),
+        _check_mediamtx_updates() if github else _github_skipped("mediamtx", previous),
         _check_system_updates(),
         return_exceptions=True,
     )
@@ -433,15 +859,78 @@ async def check_all(force: bool = False) -> dict:
         return r
 
     data = {
-        "portal": _safe(portal_res),
-        "pip": _safe(pip_res),
-        "mediamtx": _safe(mediamtx_res),
+        "portal": _keep_if_failed(_safe(portal_res), previous.get("portal")),
+        "pip": _keep_if_failed(_safe(pip_res), previous.get("pip")),
+        "mediamtx": _keep_if_failed(_safe(mediamtx_res), previous.get("mediamtx")),
         "system": _safe(system_res),
         "checked_at": _ts(),
     }
-    _check_cache[cache_key] = {"data": data, "ts": now}
-    announce_updates(data)
+    _check_cache[cache_key] = {"data": data, "ts": now, "github": github}
+    if github and mode != "off":
+        # mode off sends no update alert, not even for a Check now: the person who pressed it is looking at the answer
+        announce_updates(data)
+    return {**data, "check_mode": mode}
+
+
+async def refresh_github() -> dict:
+    """Ask GitHub for the portal and MediaMTX versions only (no pip, no apt) and return {"portal", "mediamtx"}.
+    Used by the scheduled check. A good answer is also put into the cached status when there is one, so the Updates
+    tab and the notice agree; a failed one leaves the cached answer in place with `last_error` beside it and counts as
+    a check for the cache's age (a failure is not retried by a view within the hour). The cache's age is otherwise
+    not touched (pip and apt were not checked now). Does nothing in a staged instance."""
+    if Config.STAGE_MODE:
+        return {}
+    portal, mediamtx = await asyncio.gather(_check_portal_updates(), _check_mediamtx_updates(), return_exceptions=True)
+    data = {}
+    for key, res in (("portal", portal), ("mediamtx", mediamtx)):
+        data[key] = {"error": type(res).__name__} if isinstance(res, Exception) else res
+    entry = _check_cache.get("check_all")
+    if entry:
+        failed = False
+        for key, res in data.items():
+            failed = failed or bool(res.get("error"))
+            entry["data"][key] = _keep_if_failed(res, entry["data"].get(key))
+        entry["github"] = True
+        if failed:
+            entry["ts"] = time()
     return data
+
+
+_running_version: Optional[str] = None
+
+
+def forget_running_version() -> None:
+    """The running version is read once per process (it changes only at a restart or after an Apply, which calls this)."""
+    global _running_version
+    _running_version = None
+
+
+async def _cached_running_version() -> str:
+    global _running_version
+    if _running_version is None:
+        _running_version = await _get_portal_version()
+    return _running_version
+
+
+async def update_notice() -> dict:
+    """What the admin notice shows, from the last successful check (memory, or the saved one after a restart). Makes
+    no request, whatever the mode. Only a plain X.Y.Z that is newer than the running version is ever shown; the notice
+    clears itself when the running version is equal or newer."""
+    last = _last_good
+    latest = _strict_version(last["latest"]) if last else None
+    if latest is None:
+        return {"available": False}
+    running = await _cached_running_version()
+    current, _ahead = _parse_version(running)
+    if current is not None and latest <= current:
+        return {"available": False}
+    return {
+        "available": True,
+        "version": last["latest"],
+        "current": running if len(running) <= 40 else "",
+        "security": bool(last["security"]),
+        "checked_at": last["checked_at"],
+    }
 
 
 def announce_updates(data: dict) -> None:
@@ -823,14 +1312,17 @@ async def create_snapshot(reason: str = "manual", db_path: Optional[str] = None)
     current_version = await _get_portal_version()
 
     # Stash any dirty git changes
+    # (only in an installation that is a git checkout itself: elsewhere git would find a parent's repository and
+    # stash somebody else's work)
     git_stash_ref = None
-    rc, out, err = await _run_cmd(
-        _git_args(["git", "stash", "push", "-m", f"portal-snapshot-{snap_id}"]),
-        cwd=str(PORTAL_DIR),
-    )
-    if rc == 0 and "Saved working directory" in out:
-        git_stash_ref = f"portal-snapshot-{snap_id}"
-        logger.info("Git stash created for snapshot %s", snap_id)
+    if has_git_checkout():
+        rc, out, err = await _run_cmd(
+            _git_args(["git", "stash", "push", "-m", f"portal-snapshot-{snap_id}"]),
+            cwd=str(PORTAL_DIR),
+        )
+        if rc == 0 and "Saved working directory" in out:
+            git_stash_ref = f"portal-snapshot-{snap_id}"
+            logger.info("Git stash created for snapshot %s", snap_id)
 
     # Copy files excluding certain dirs/files
     vod_dirs = set(_preserved_state_dirs())
@@ -959,6 +1451,8 @@ async def delete_snapshot(snap_id: str) -> bool:
 
 async def _apply_portal_update(job: dict, version: Optional[str]) -> None:
     """Apply a portal update: snapshot → git fetch → checkout → pip install → restart."""
+    if not has_git_checkout():
+        raise NoGitCheckout(NO_GIT_MESSAGE)
     _log(job, "Creating pre-update snapshot...")
     try:
         snap = await create_snapshot(reason=f"pre-update to {version or 'latest'}")
@@ -1007,6 +1501,7 @@ async def _apply_portal_update(job: dict, version: Optional[str]) -> None:
     )
     if rc != 0:
         raise RuntimeError(f"git checkout {target} failed: {err.strip()}")
+    forget_running_version()
     _log(job, f"Checked out {target}.")
 
     _log(job, "Installing Python dependencies...")
@@ -1041,7 +1536,7 @@ async def _apply_pip_update(job: dict, packages: Optional[str]) -> None:
         # Upgrade every package pip reports as outdated (not just requirements.txt entries)
         _log(job, "Checking for outdated packages...")
         rc, out, err = await _run_cmd(
-            [sys.executable, "-m", "pip", "list", "--outdated", "--format=json"],
+            [sys.executable, "-m", "pip", "list", "--outdated", "--format=json", "--disable-pip-version-check"],
             timeout=60,
         )
         if rc != 0:
@@ -1097,6 +1592,69 @@ async def _apply_pip_update(job: dict, packages: Optional[str]) -> None:
     })
 
 
+async def _download_capped(session, url: str, dest: Optional[Path], max_bytes: int, what: str):
+    """GET `url` (redirects only as _github_request allows) and keep at most `max_bytes` of it: written to `dest` and
+    the number of bytes returned, or returned as bytes when `dest` is None. A bigger answer, an HTTP error or a
+    refused redirect raises IntegrityError."""
+    import aiohttp
+    IE = mediamtx_integrity.IntegrityError
+    try:
+        async with _github_request(session, url, aiohttp.ClientTimeout(total=300, sock_read=60)) as resp:
+            if resp.status != 200:
+                raise IE(f"{what} could not be downloaded (HTTP {resp.status})")
+            if resp.content_length is not None and resp.content_length > max_bytes:
+                raise IE(f"{what} is larger than the {max_bytes} bytes the portal accepts")
+            total = 0
+            buf = bytearray()
+            out = open(dest, "wb") if dest is not None else None
+            try:
+                async for chunk in resp.content.iter_chunked(1 << 16):
+                    total += len(chunk)
+                    if total > max_bytes:
+                        raise IE(f"{what} is larger than the {max_bytes} bytes the portal accepts")
+                    if out is not None:
+                        out.write(chunk)
+                    else:
+                        buf += chunk
+            finally:
+                if out is not None:
+                    out.close()
+    except RedirectRefused as e:
+        raise IE(f"{what}: {e}") from e
+    return total if dest is not None else bytes(buf)
+
+
+async def _download_verified_mediamtx(job: dict, url: str, checksum_url: str, name: str, dest: Path) -> None:
+    """Download the MediaMTX archive and the checksum file of the same release, and leave the archive at `dest`
+    only when its SHA-256 is the one the release lists. Raises IntegrityError (the reason is the message)
+    when the checksum file is missing or has no line for the archive, the digests differ, or a download is
+    refused or too big. This detects a corrupted or swapped archive, not a compromised release: both files
+    come from the same place."""
+    async with _github_session() as session:
+        _log(job, f"Downloading {checksum_url} ...")
+        try:
+            raw = await _download_capped(session, checksum_url, None, mediamtx_integrity.MAX_CHECKSUM_BYTES,
+                                         mediamtx_integrity.CHECKSUM_ASSET)
+        except mediamtx_integrity.IntegrityError as e:
+            raise mediamtx_integrity.IntegrityError(
+                f"there is no usable {mediamtx_integrity.CHECKSUM_ASSET} for this release ({e}); "
+                f"MediaMTX releases before v1.13.0 publish none") from e
+        text = raw.decode("utf-8", errors="replace")
+        mediamtx_integrity.expected_digest(text, name)     # no line for the archive: refuse before the big download
+        _log(job, f"Downloading from {url}...")
+        size = await _download_capped(session, url, dest, mediamtx_integrity.MAX_ARCHIVE_BYTES, name)
+    _log(job, f"Downloaded {size} bytes.")
+    try:
+        digest = mediamtx_integrity.verify_archive(dest, name, text)
+    except mediamtx_integrity.IntegrityError:
+        try:
+            dest.unlink()
+        except OSError:
+            pass
+        raise
+    _log(job, f"SHA-256 matches the release's {mediamtx_integrity.CHECKSUM_ASSET}: {digest}")
+
+
 async def _apply_mediamtx_update(job: dict, version: Optional[str]) -> None:
     """Download and install a MediaMTX release."""
     import aiohttp
@@ -1112,22 +1670,18 @@ async def _apply_mediamtx_update(job: dict, version: Optional[str]) -> None:
             raise RuntimeError("Could not determine latest MediaMTX version")
 
     _log(job, f"Installing MediaMTX v{version}...")
-    url = (
-        f"https://github.com/bluenviron/mediamtx/releases/download/"
-        f"v{version}/mediamtx_v{version}_linux_amd64.tar.gz"
-    )
-    _log(job, f"Downloading from {url}...")
+    name = mediamtx_integrity.archive_name(version)
+    url, checksum_url = mediamtx_integrity.release_urls(GITHUB_DOWNLOAD, version)
 
     with tempfile.TemporaryDirectory() as tmpdir:
         tarball_path = Path(tmpdir) / "mediamtx.tar.gz"
-
-        async with aiohttp.ClientSession() as session:
-            async with session.get(url, timeout=aiohttp.ClientTimeout(total=120)) as resp:
-                if resp.status != 200:
-                    raise RuntimeError(f"Download failed: HTTP {resp.status}")
-                content = await resp.read()
-                tarball_path.write_bytes(content)
-                _log(job, f"Downloaded {len(content)} bytes.")
+        # Nothing is stopped, unpacked or replaced before the archive has been checked against the release's
+        # checksum file; a refusal leaves the installed binary as it is.
+        try:
+            await _download_verified_mediamtx(job, url, checksum_url, name, tarball_path)
+        except mediamtx_integrity.IntegrityError as e:
+            _log(job, f"REFUSED: {e}. The installed MediaMTX binary was not changed.")
+            raise RuntimeError(f"MediaMTX v{version} was not installed: {e}") from e
 
         # Extract
         _log(job, "Extracting archive...")
@@ -1142,7 +1696,7 @@ async def _apply_mediamtx_update(job: dict, version: Optional[str]) -> None:
         if not binary_src.exists():
             raise RuntimeError("mediamtx binary not found in archive")
 
-        dest = Path("/usr/local/bin/mediamtx")
+        dest = MEDIAMTX_DEST
 
         # Stop portal-managed mediamtx before replacing the running binary (avoids ETXTBSY)
         _log(job, "Stopping mediamtx service...")
@@ -1242,6 +1796,8 @@ async def start_apply(component: str, version: Optional[str] = None) -> str:
     component = component.lower()
     if component not in ("portal", "pip", "mediamtx", "system"):
         raise ValueError(f"Unknown component: {component}")
+    if component == "portal" and not has_git_checkout():
+        raise NoGitCheckout(NO_GIT_MESSAGE)
 
     # Validate version string to prevent git ref abuse and URL manipulation
     if version:
@@ -1593,8 +2149,9 @@ async def start_rollback(snap_id: str) -> str:
 
 async def _cli_check_updates() -> None:
     """Print update check summary to stdout."""
+    bind_settings(None, None)        # the command line has no database: nothing to read or save
     print("Checking for updates...")
-    data = await check_all(force=True)
+    data = await check_all(force=True, explicit=True)
     print(f"\nChecked at: {data.get('checked_at', 'unknown')}\n")
 
     portal = data.get("portal", {})
@@ -1602,6 +2159,8 @@ async def _cli_check_updates() -> None:
           f"  {'[UPDATE AVAILABLE]' if portal.get('update_available') else '[up to date]'}")
     if portal.get("error"):
         print(f"             Error: {portal['error']}")
+    if portal.get("git") is False:
+        print("             Not a git checkout: the portal cannot be updated from here or from the page (see the upgrade notes).")
 
     pip = data.get("pip", {})
     pip_count = pip.get("count", 0)

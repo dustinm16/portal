@@ -63,7 +63,7 @@ check("portal.js gives each desktop notification its own tag and opens the chann
       and "tag: notification.type ||" not in PORTAL)
 for page in sorted(STATIC.glob("*.html")):
     if "/static/js/portal.js" in page.read_text():
-        if "portal.js?v=52" not in page.read_text():
+        if "portal.js?v=53" not in page.read_text():
             check("portal.js v52 in " + page.name, False)
 check("portal.js is v51 everywhere it is loaded", not [f for f in failed if f.startswith("portal.js v52")])
 

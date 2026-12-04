@@ -2482,6 +2482,11 @@
                     </div>
                 </div>
 
+                <!-- Updates that cannot be applied here, the notes of the skipped releases, and when the portal checks -->
+                <div id="update-nogit" class="admin-card" style="display:none;margin-bottom:1rem;"></div>
+                <div id="update-notes" class="admin-card" style="display:none;margin-bottom:1rem;"></div>
+                <div id="update-mode" class="admin-card" style="margin-bottom:1rem;"></div>
+
                 <!-- Job Progress -->
                 <div id="update-job-panel" style="display:none;margin-bottom:2rem;">
                     <div class="admin-card">
@@ -2598,7 +2603,7 @@
         </div>
     </div>
 
-    <script src="/static/js/portal.js?v=52"></script>
+    <script src="/static/js/portal.js?v=53"></script>
     <script src="/static/js/push.js?v=7"></script>
     <script src="/static/js/filebrowser.js?v=2"></script>
     <!-- CodeMirror 5, vendored locally (static/js/vendor/codemirror/, MIT — LICENSE
@@ -2620,6 +2625,7 @@
     <script src="/static/js/vendor/codemirror/mode/sql/sql.js?v=1"></script>
     <script src="/static/js/vendor/codemirror/mode/clike/clike.js?v=1"></script>
     <script src="/static/js/fileeditor.js?v=1"></script>
+    <script src="/static/js/updates-admin.js?v=1"></script>
     <script src="/static/js/recordings-admin.js?v=5"></script>
     <script src="/static/js/live-ops-admin.js?v=6"></script>
     <script src="/static/js/proxy-trust-admin.js?v=1"></script>
@@ -6388,6 +6394,7 @@
 
         // Handle hash for direct tab linking
         const hashTab = window.location.hash.replace('#', '');
+        if (hashTab === 'updates') showTab('updates');   // the link in the update notice
         if (hashTab === 'system' || hashTab === 'files') {
             document.querySelectorAll('.tab-content').forEach(t => t.classList.remove('active'));
             document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
@@ -7977,7 +7984,7 @@
             '2fa_disable_failed', 'api_key_created', 'api_key_revoked', 'api_key_deleted', 'api_key_ip_denied', 'password_changed',
             'password_change_failed', 'password_reset', 'user_created', 'user_deleted', 'role_changed',
             'invite_created', 'invite_deactivated', 'ip_blocked', 'ip_unblocked', 'probe_block',
-            'never_ban_changed', 'login_ban_changed', 'proxy_limit_changed', 'cf_ranges_refreshed', 'cf_ranges_reset', 'cf_ranges_approved', 'cf_ranges_dismissed', 'cf_refresh_toggled', 'security_retention_changed', 'security_events_pruned', 'rate_limited', 'host_key_accepted', 'security_log_export', 'webhook_allow_private', 'login_failed_burst', 'cert_expiring', 'cert_renewal_failed', 'push_key_reset', 'maintenance_changed',
+            'never_ban_changed', 'login_ban_changed', 'proxy_limit_changed', 'cf_ranges_refreshed', 'cf_ranges_reset', 'cf_ranges_approved', 'cf_ranges_dismissed', 'cf_refresh_toggled', 'update_check_mode_changed', 'security_retention_changed', 'security_events_pruned', 'rate_limited', 'host_key_accepted', 'security_log_export', 'webhook_allow_private', 'login_failed_burst', 'cert_expiring', 'cert_renewal_failed', 'push_key_reset', 'maintenance_changed',
             'rbrowser_settings_changed', 'rbrowser_preflight_failed', 'rbrowser_listener_found', 'rbrowser_socket_mismatch', 'rbrowser_display_mismatch', 'rbrowser_protocol_violation', 'rbrowser_traffic_limit'
         ];
         let auditView = 'audit';
@@ -8396,7 +8403,11 @@
                 versionInfo = `<span style="color:var(--text-muted);font-size:0.8rem;">${escapeHtml(data.error)}</span>`;
             } else if (component === 'pip') {
                 const count = data.count || 0;
-                if (count > 0) {
+                if (data.checks_off && !data.checked_at) {
+                    badgeColor = 'var(--text-muted, #6b7280)';
+                    badgeText = 'Not checked';
+                    versionInfo = '<span style="color:var(--text-muted);font-size:0.8rem;">Automatic checks are off. Check for Updates (superadmin) runs pip, which asks pypi.org.</span>';
+                } else if (count > 0) {
                     badgeColor = 'var(--accent-yellow, #f59e0b)';
                     badgeText = `${count} outdated`;
                     const pkgs = (data.packages || []).map(p =>
@@ -8434,10 +8445,17 @@
                     <span>Current: <strong>${escapeHtml(current)}</strong></span>
                     <span>Latest: <strong>${escapeHtml(latest)}</strong></span>
                 </div>`;
-                if (data.update_available) {
+                if (data.checks_off && !data.checked_at) {
+                    badgeColor = 'var(--text-muted, #6b7280)';
+                    badgeText = 'Not checked';
+                    detailsHtml += `<div style="font-size:0.78rem;color:var(--text-muted);margin-top:4px;">Automatic checks are off. Use Check for Updates (superadmin) to ask GitHub.</div>`;
+                } else if (data.update_available) {
                     badgeColor = 'var(--accent-yellow, #f59e0b)';
                     badgeText = 'Update available';
                     const targetVersion = latest !== 'unknown' ? latest.replace(/^v/, '') : '';
+                    if (component === 'portal' && data.git === false) {
+                        // no .git folder: the server would refuse it, so the page does not offer it
+                    } else
                     applyBtn = `<button class="range-btn" style="margin-top:0.75rem;" data-update-component="${escapeHtml(component)}" data-update-version="${escapeHtml(targetVersion)}">Update to ${escapeHtml(latest)}</button>`;
                 } else if (data.dev_build) {
                     badgeColor = 'var(--accent-blue, #3b82f6)';
@@ -8452,6 +8470,11 @@
                 if (data.error) {
                     detailsHtml += `<div style="font-size:0.78rem;color:var(--accent-red,#ef4444);margin-top:4px;">${escapeHtml(data.error)}</div>`;
                 }
+            }
+
+            if (data.last_error) {
+                // the answer above is the last good one; the newest check failed
+                detailsHtml += `<div style="font-size:0.78rem;color:var(--accent-red,#ef4444);margin-top:4px;">Last check failed at ${escapeHtml(data.last_error.at || '')}: ${escapeHtml(data.last_error.reason || '')}</div>`;
             }
 
             el.innerHTML = `
@@ -8475,6 +8498,43 @@
             }
         }
 
+        // The notes of the skipped releases, the no-git notice and the check choice (static/js/updates-admin.js;
+        // release text is shown as text only, never as markup)
+        function renderUpdateExtras(data) {
+            if (!window.UpdatesAdmin) return;
+            UpdatesAdmin.installStyle(document);
+            UpdatesAdmin.renderNoGit(document, document.getElementById('update-nogit'), (data || {}).portal);
+            UpdatesAdmin.renderNotes(document, document.getElementById('update-notes'), (data || {}).portal);
+        }
+
+        async function loadUpdateMode() {
+            const box = document.getElementById('update-mode');
+            if (!box || !window.UpdatesAdmin) return;
+            UpdatesAdmin.installStyle(document);
+            try {
+                const resp = await Portal.fetch('/api/admin/updates/settings');
+                if (!resp.ok) throw new Error('HTTP ' + resp.status);
+                const st = await resp.json();
+                UpdatesAdmin.renderMode(document, box, st, async function(mode) {
+                    try {
+                        const r = await Portal.fetch('/api/admin/updates/settings', {
+                            method: 'PUT',
+                            headers: {'Content-Type': 'application/json'},
+                            body: JSON.stringify({check_mode: mode})
+                        });
+                        const b = await r.json().catch(() => ({}));
+                        if (!r.ok) throw new Error(b.error || ('HTTP ' + r.status));
+                        Portal.toast('Update checks saved', 'success');
+                    } catch (e) {
+                        Portal.toast('Could not save: ' + String(e.message || e), 'error');
+                    }
+                    loadUpdateMode();
+                });
+            } catch (e) {
+                box.textContent = 'Could not load the update check setting: ' + String(e.message || e);
+            }
+        }
+
         async function loadUpdates() {
             // Show loading state in cards
             ['portal', 'pip', 'mediamtx', 'system'].forEach(c => {
@@ -8488,12 +8548,14 @@
                 ['portal', 'pip', 'mediamtx', 'system'].forEach(c => {
                     renderUpdateCard(c, data[c] || {});
                 });
+                renderUpdateExtras(data);
             } catch (e) {
                 ['portal', 'pip', 'mediamtx', 'system'].forEach(c => {
                     const el = document.getElementById('update-card-' + c);
                     if (el) el.innerHTML = `<p style="color:var(--accent-red,#ef4444);">Error: ${escapeHtml(String(e))}</p>`;
                 });
             }
+            loadUpdateMode();
             await loadSnapshots();
             await loadUpdateHistory();
         }
@@ -8506,14 +8568,19 @@
             });
             try {
                 const resp = await Portal.fetch('/api/admin/updates/check', {method: 'POST'});
-                if (!resp.ok) throw new Error('Failed to run update check');
+                if (!resp.ok) {
+                    const eb = await resp.json().catch(() => ({}));
+                    throw new Error(eb.error || 'Failed to run update check');
+                }
                 const data = await resp.json();
                 ['portal', 'pip', 'mediamtx', 'system'].forEach(c => {
                     renderUpdateCard(c, data[c] || {});
                 });
+                renderUpdateExtras(data);
                 Portal.toast('Update check complete', 'success');
             } catch (e) {
                 Portal.toast('Update check failed: ' + String(e), 'error');
+                loadUpdates();
             }
         }
 

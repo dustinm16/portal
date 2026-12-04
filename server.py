@@ -160,6 +160,7 @@ import stream_health
 import backup_manager
 import ipguard
 import update_manager
+update_manager.bind_settings(db.get_setting, db.set_setting)   # update_check_mode and the last check live in the database
 import vod_staging
 import vod_play
 import automod
@@ -2077,21 +2078,31 @@ async def _alert_cert_loop() -> None:
         await asyncio.sleep(ALERT_CHECK_EVERY)
 
 
+async def _update_check_tick() -> str:
+    """One round of the scheduled update work; returns what it did ("off", "daily", "alert", "idle").
+
+    off      nothing: no request to GitHub, no matter who subscribes to what
+    daily    ask GitHub for the portal and MediaMTX versions (not pip, not apt) and hand the answer to the alert
+             events, which announce a new version once; this fills the notice on the admin pages
+    on_view  the same, but only while a system hook lists update.available; without such a hook the portal asks
+             nothing on its own
+    """
+    mode = await update_manager.get_check_mode()
+    if mode == "off" or Config.STAGE_MODE:
+        return "off"
+    if mode == "on_view" and not await db.get_enabled_outgoing_webhooks_for_event("update.available"):
+        return "idle"
+    data = await update_manager.refresh_github()
+    await alerts.note_updates(data)
+    return "daily" if mode == "daily" else "alert"
+
+
 async def _alert_update_loop() -> None:
-    """Daily update check, only while a system hook lists update.available (the portal makes no
-    scheduled outbound request for it otherwise). Never in staged mode."""
+    """The scheduled update check (setting update_check_mode; see _update_check_tick). Never in staged mode."""
     await asyncio.sleep(ALERT_CHECK_FIRST_DELAY * 2)
     while True:
         try:
-            if await db.get_enabled_outgoing_webhooks_for_event("update.available"):
-                data = {}
-                for key, fn in (("portal", update_manager._check_portal_updates),
-                                ("mediamtx", update_manager._check_mediamtx_updates)):
-                    try:
-                        data[key] = await fn()
-                    except Exception as e:
-                        data[key] = {"error": type(e).__name__}
-                await alerts.note_updates(data)
+            await _update_check_tick()
         except asyncio.CancelledError:
             raise
         except Exception as e:
@@ -35141,16 +35152,24 @@ async def security_headers_middleware(request: web.Request, handler):
 # Update Manager Handlers
 # =========================================================================
 
-async def http_admin_updates_status(request: web.Request) -> web.Response:
-    """Get cached update status (admin only)."""
+async def _updates_actor(request: web.Request):
+    """(user, error response) for the update routes below: the account's role in the database must be
+    administrator or superadmin (members get 403). A stream key is refused."""
     token = await authenticate_request(request)
     if not token:
-        return unauthorized_response(request)
-    if not token.has_scope("admin") and not token.has_scope("*"):
-        user = await db.get_user_by_id(token.user_id)
-        role = (user.get("role") or "user") if user else "user"
-        if role not in ("admin", "superadmin"):
-            return web.json_response({"error": "Admin access required"}, status=403)
+        return None, (_stream_key_refusal(request) or unauthorized_response(request))
+    user = await db.get_user_by_id(token.user_id)
+    role = (user.get("role") or "user") if user else "user"
+    if role not in ("admin", "superadmin"):
+        return None, web.json_response({"error": "Admin access required"}, status=403)
+    return user, None
+
+
+async def http_admin_updates_status(request: web.Request) -> web.Response:
+    """Get cached update status (admin only). Asks GitHub only as the update_check_mode allows."""
+    user, err = await _updates_actor(request)
+    if err:
+        return err
     try:
         data = await update_manager.check_all(force=False)
         return web.json_response(data)
@@ -35160,21 +35179,61 @@ async def http_admin_updates_status(request: web.Request) -> web.Response:
 
 
 async def http_admin_updates_check(request: web.Request) -> web.Response:
-    """Force-refresh update check (admin only)."""
-    token = await authenticate_request(request)
-    if not token:
-        return unauthorized_response(request)
-    if not token.has_scope("admin") and not token.has_scope("*"):
-        user = await db.get_user_by_id(token.user_id)
-        role = (user.get("role") or "user") if user else "user"
-        if role not in ("admin", "superadmin"):
-            return web.json_response({"error": "Admin access required"}, status=403)
+    """Force-refresh update check. An administrator may ask while checks are on; with update_check_mode off only
+    a superadmin may (it is the one explicit request left)."""
+    user, err = await _updates_actor(request)
+    if err:
+        return err
+    if await update_manager.get_check_mode() == "off" and user.get("role") != "superadmin":
+        return web.json_response({"error": "Update checks are switched off: only a superadmin can run one"}, status=403)
     try:
-        data = await update_manager.check_all(force=True)
+        data = await update_manager.check_all(force=True, explicit=True)
         return web.json_response(data)
     except Exception as e:
         logger.error(f"Failed to check for updates: {e}")
         return web.json_response({"error": "Failed to check for updates"}, status=500)
+
+
+async def http_admin_updates_notice(request: web.Request) -> web.Response:
+    """The line every admin page shows when the last check found a newer portal release. Administrators only
+    (members get 403). Reads the cached answer of the last check and never makes a request to GitHub."""
+    user, err = await _updates_actor(request)
+    if err:
+        return err
+    return web.json_response(await update_manager.update_notice(), headers={"Cache-Control": "no-store"})
+
+
+async def http_admin_updates_settings_get(request: web.Request) -> web.Response:
+    """The update check mode (admin only)."""
+    user, err = await _updates_actor(request)
+    if err:
+        return err
+    return web.json_response({"check_mode": await update_manager.get_check_mode(),
+                              "modes": list(update_manager.CHECK_MODES),
+                              "can_change": user.get("role") == "superadmin"})
+
+
+async def http_admin_updates_settings_put(request: web.Request) -> web.Response:
+    """Set the update check mode: {"check_mode": "on_view" | "daily" | "off"} (superadmin only, audited)."""
+    user, err = await _backup_superadmin(request)    # the credential must carry admin power; the role must be superadmin
+    if err:
+        return err
+    try:
+        data = await request.json()
+    except (json.JSONDecodeError, ValueError):
+        return web.json_response({"error": "Invalid JSON"}, status=400)
+    mode = data.get("check_mode") if isinstance(data, dict) else None
+    if not isinstance(mode, str) or mode not in update_manager.CHECK_MODES:
+        return web.json_response(
+            {"error": "check_mode must be one of: " + ", ".join(update_manager.CHECK_MODES)}, status=400)
+    before = await update_manager.get_check_mode()
+    if mode != before:
+        await db.set_setting(update_manager.CHECK_MODE_SETTING, mode)
+        await security_event("update_check_mode_changed", request=request, user=user,
+                             details={"was": before, "now": mode})
+        await audit_log("updates.check_mode", user["id"], user.get("username", "unknown"),
+                        details={"from": before, "to": mode})
+    return web.json_response({"check_mode": mode, "changed": mode != before})
 
 
 async def http_admin_updates_apply(request: web.Request) -> web.Response:
@@ -35199,6 +35258,8 @@ async def http_admin_updates_apply(request: web.Request) -> web.Response:
     try:
         job_id = await update_manager.start_apply(component, version)
         return web.json_response({"job_id": job_id})
+    except update_manager.NoGitCheckout as e:
+        return web.json_response({"error": str(e), "no_git": True}, status=409)
     except Exception as e:
         logger.error(f"Failed to start update job: {e}")
         return web.json_response({"error": str(e)}, status=500)
@@ -36037,6 +36098,9 @@ def create_app() -> web.Application:
     # Updates
     app.router.add_get("/api/admin/updates/status", http_admin_updates_status)
     app.router.add_post("/api/admin/updates/check", http_admin_updates_check)
+    app.router.add_get("/api/admin/updates/notice", http_admin_updates_notice)
+    app.router.add_get("/api/admin/updates/settings", http_admin_updates_settings_get)
+    app.router.add_put("/api/admin/updates/settings", http_admin_updates_settings_put)
     app.router.add_post("/api/admin/updates/apply", http_admin_updates_apply)
     app.router.add_get("/api/admin/updates/jobs/{id}", http_admin_updates_job)
     app.router.add_get("/api/admin/updates/snapshots", http_admin_updates_snapshots_list)
@@ -36217,6 +36281,7 @@ class PortalServer:
             logger.warning(f"Sweep of expired automatic bans failed: {type(e).__name__}")
         await _load_login_ban_state()
         await _load_proxy_limit_state()
+        await update_manager.load_last_check()      # the admin notice knows the last check before any request
         await _load_rbrowser_state()
         _blocked_ips = await db.get_active_blocked_ips()
         if _blocked_ips:
@@ -37171,7 +37236,9 @@ def main():
     subparsers.add_parser("setup", help="Interactive setup wizard")
 
     # Install MediaMTX
-    subparsers.add_parser("install-mediamtx", help="Download and install MediaMTX streaming server")
+    mtx_p = subparsers.add_parser("install-mediamtx", help="Download and install MediaMTX streaming server")
+    mtx_p.add_argument("--version", default=None, metavar="X.Y.Z",
+                       help="MediaMTX release to install (default: the version setup.py pins; it must publish checksums.sha256)")
 
     # Install fail2ban (optional host hardening)
     f2b = subparsers.add_parser("install-fail2ban", help="Install fail2ban with an SSH jail (optional, Debian/Ubuntu)")
@@ -37243,7 +37310,7 @@ def main():
         run_setup_wizard()
     elif args.command == "install-mediamtx":
         from setup import install_mediamtx
-        success = install_mediamtx()
+        success = install_mediamtx(version=args.version)
         sys.exit(0 if success else 1)
     elif args.command == "install-fail2ban":
         from setup import install_fail2ban
@@ -37345,7 +37412,11 @@ def main():
     elif args.command == "update":
         async def _run_update():
             print(f"Starting update: {args.component}" + (f" version {args.version}" if args.version else ""))
-            job_id = await update_manager.start_apply(args.component, args.version)
+            try:
+                job_id = await update_manager.start_apply(args.component, args.version)
+            except update_manager.NoGitCheckout as e:
+                print(f"Error: {e}")
+                sys.exit(1)
             print(f"Job started: {job_id}")
             # Poll until done
             import time as _time
