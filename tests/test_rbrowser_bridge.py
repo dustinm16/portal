@@ -551,6 +551,8 @@ async def main():
         real_check, real_stop = reg._listener_check, reg._launcher.stop
 
         async def slow_unknown(session, ext):
+            if session is not sess_h:               # the sweeper's tick runs this too, and must find the other sessions as they are
+                return await real_check(session, ext)
             await asyncio.sleep(0.3)
             return "unknown"
 
@@ -601,6 +603,8 @@ async def main():
     real_check, real_sec = reg._listener_check, server.security_event
 
     async def slow_found(session, ext):
+        if session is not sess_f:                   # the sweeper's tick runs this too (every 5 s, and the faked clock makes every
+            return await real_check(session, ext)   # session due): a finding for bob's session would end it as a crash, unseen here
         await asyncio.sleep(0.2)
         return "found"
 

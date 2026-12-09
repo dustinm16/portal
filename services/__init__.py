@@ -62,6 +62,10 @@ class ServiceManager:
     - Provides API for service control
     """
 
+    # Seconds portal shutdown gives all running services to stop (each stop is
+    # SIGTERM, 10 s, then SIGKILL of the group); systemd's own limit is 90 s.
+    SHUTDOWN_STOP_CEILING = 30.0
+
     def __init__(self, db, on_event=None):
         """Initialize the service manager.
 
@@ -154,10 +158,27 @@ class ServiceManager:
         # Stop all running services. Services that wrap an externally-owned
         # process (systemd units) are left running — Portal shutting down
         # must not take the host's services down with it.
-        for service in self._services.values():
-            if service.status == 'running' and getattr(service, 'stop_on_shutdown', True):
-                logger.info(f"Stopping service: {service.name}")
-                await service.stop()
+        # They stop side by side, each with its own bounded SIGTERM-then-SIGKILL
+        # stop, and the whole step has a ceiling well inside systemd's stop
+        # timeout, so one service that ignores SIGTERM cannot hold up the
+        # portal's own exit.
+        running = [s for s in self._services.values()
+                   if s.status == 'running' and getattr(s, 'stop_on_shutdown', True)]
+        for service in running:
+            logger.info(f"Stopping service: {service.name}")
+        if running:
+            stops = [asyncio.ensure_future(s.stop()) for s in running]
+            _, pending = await asyncio.wait(stops, timeout=self.SHUTDOWN_STOP_CEILING)
+            if pending:
+                for task in pending:
+                    task.cancel()
+                await asyncio.gather(*pending, return_exceptions=True)
+                for service in running:
+                    if service.process is not None:
+                        logger.warning(
+                            f"Service {service.name} did not stop in "
+                            f"{self.SHUTDOWN_STOP_CEILING:g} s, killing its process group")
+                        service.kill_now()
 
         logger.info("Service manager shutdown complete")
 

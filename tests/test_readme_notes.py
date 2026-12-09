@@ -2308,8 +2308,8 @@ check("1.28.0: the CHANGELOG entry, the notes file and the index agree (2026-12-
       and "| [1.28.0](v1.28.0.md) | 2026-12-04 | post-quantum certificates, a private certificate authority and an honest transport status |" in _idx1280
       and "(docs/upgrade-notes/v1.28.0.md)" in _entry1280 and "releases/tag/v1.28.0" in _entry1280 and "Breaking changes:" in _entry1280
       and "**v1.28.0 - post-quantum certificates, a private certificate authority and an honest transport status**" in _entry1280, f"{_ver1280} {_top1280}")
-check("1.28.0: the README lists the 1.28.0 notes (then 1.27.0) among the five newest, and describes transport security, the certificate files and rollback",
-      "- [Upgrade notes for 1.28.0](docs/upgrade-notes/v1.28.0.md)\n- [Upgrade notes for 1.27.0]" in _readme_now
+check("1.28.0: the README links the 1.28.0 notes (the list of the five newest has moved on with later releases), and describes transport security, the certificate files and rollback",
+      "(docs/upgrade-notes/v1.28.0.md)" in _readme_now
       and "**Transport security (1.28.0)**" in _readme_now and "### Certificates and Transport Security" in _readme_now
       and "**Certificates and rollback (1.28.0).**" in _readme_now and "data/ca/" in _readme_now and "`server.py check-tls`" in _readme_now)
 check("1.28.0: the README carries the trust warning word for word where it mentions the private root, and no claim that the portal is safe against quantum computers",
@@ -2444,13 +2444,13 @@ _top1283 = re.search(r"^## \[(\d+\.\d+\.\d+)\][^\n]*- (\d{4}-\d\d-\d\d)$", _chg1
 _idx1283 = (ROOT / "docs" / "upgrade-notes" / "README.md").read_text(encoding="utf-8")
 _entry1283 = _chg1283.split("## [1.28.3]")[1].split("## [1.28.2]")[0] if "## [1.28.3]" in _chg1283 else ""
 _title1283 = "the server-side browser starts on systemd 256 and later (Debian 13), and typed text keeps characters that are on no key"
-check("1.28.3: VERSION, the top CHANGELOG entry, the notes file and the index agree (1.28.3, 2026-12-09, Breaking changes and both links)",
-      _ver1283 == "1.28.3" and _top1283 is not None and _top1283.group(1) == "1.28.3" and _top1283.group(2) == "2026-12-09"
+check("1.28.3: the CHANGELOG entry, the notes file and the index agree (2026-12-09, Breaking changes and both links); VERSION has moved on with later releases",
+      re.search(r"^## \[1\.28\.3\][^\n]*- 2026-12-09$", _chg1283, re.M) is not None
       and f"| [1.28.3](v1.28.3.md) | 2026-12-09 | {_title1283} |" in _idx1283
       and _idx1283.index("[1.28.3](v1.28.3.md)") < _idx1283.index("[1.28.2](v1.28.2.md)")
       and "(docs/upgrade-notes/v1.28.3.md)" in _entry1283 and "releases/tag/v1.28.3" in _entry1283 and "Breaking changes:" in _entry1283
       and f"**v1.28.3 - {_title1283}**" in _entry1283, f"{_ver1283} {_top1283}")
-check("1.28.3: the README lists the 1.28.3 notes first among the five newest",
+check("1.28.3: the README lists the 1.28.3 notes (then 1.28.2) among the five newest",
       "- [Upgrade notes for 1.28.3](docs/upgrade-notes/v1.28.3.md)\n- [Upgrade notes for 1.28.2](docs/upgrade-notes/v1.28.2.md)" in _readme_now)
 _sec1283 = _n1283.split("## Security")[1].split("\n## ")[0] if "## Security" in _n1283 else ""
 _brk1283 = _n1283.split("## Breaking changes")[1].split("\n## ")[0] if "## Breaking changes" in _n1283 else ""
@@ -2469,6 +2469,49 @@ check("1.28.3: the README says Debian 13 with systemd 257 is tested since 1.28.3
 check("1.28.3: the notes and the changelog carry no emoji, no 'quantum-safe' wording and no claim of end-to-end encryption or anonymity",
       not re.search("[\U0001F000-\U0001FFFF\u2600-\u27BF]", _n1283 + _entry1283)
       and not re.search(r"quantum[- ](safe|proof|resistant)|end-to-end encrypt|anonymous", _n1283 + _entry1283, re.I))
+
+# ---- 1.28.4: stopping a managed service is bounded; the portal's stop and restart no longer wait for a service that does not exit (docs/upgrade-notes/v1.28.4.md) ----
+_n1284_path = ROOT / "docs" / "upgrade-notes" / "v1.28.4.md"
+_n1284 = _n1284_path.read_text(encoding="utf-8") if _n1284_path.is_file() else ""
+_heads1284 = re.findall(r"^## (.+)$", _n1284, re.M)
+check("1.28.4: the notes file exists, is titled 'Upgrade notes for 1.28.4', is short, and has In one minute, Breaking changes, Security, What to do and Going back to 1.28.3, in the order an operator reads them",
+      _n1284.startswith("# Upgrade notes for 1.28.4\n") and len(_n1284.splitlines()) < 45
+      and _heads1284 == ["In one minute", "Breaking changes", "Security", "What to do", "Going back to 1.28.3"], str(_heads1284))
+_ver1284 = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
+_chg1284 = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+_top1284 = re.search(r"^## \[(\d+\.\d+\.\d+)\][^\n]*- (\d{4}-\d\d-\d\d)$", _chg1284, re.M)
+_idx1284 = (ROOT / "docs" / "upgrade-notes" / "README.md").read_text(encoding="utf-8")
+_entry1284 = _chg1284.split("## [1.28.4]")[1].split("## [1.28.3]")[0] if "## [1.28.4]" in _chg1284 else ""
+_title1284 = "the portal stops and restarts in bounded time: a managed service that does not exit is killed, with its whole process group"
+check("1.28.4: VERSION, the top CHANGELOG entry, the notes file and the index agree (1.28.4, 2026-12-09, Breaking changes and both links)",
+      _ver1284 == "1.28.4" and _top1284 is not None and _top1284.group(1) == "1.28.4" and _top1284.group(2) == "2026-12-09"
+      and f"| [1.28.4](v1.28.4.md) | 2026-12-09 | {_title1284} |" in _idx1284
+      and _idx1284.index("[1.28.4](v1.28.4.md)") < _idx1284.index("[1.28.3](v1.28.3.md)")
+      and "(docs/upgrade-notes/v1.28.4.md)" in _entry1284 and "releases/tag/v1.28.4" in _entry1284 and "Breaking changes:" in _entry1284
+      and f"**v1.28.4 - {_title1284}**" in _entry1284, f"{_ver1284} {_top1284}")
+check("1.28.4: the README lists the 1.28.4 notes first among the five newest",
+      "- [Upgrade notes for 1.28.4](docs/upgrade-notes/v1.28.4.md)\n- [Upgrade notes for 1.28.3](docs/upgrade-notes/v1.28.3.md)" in _readme_now)
+_sec1284 = _n1284.split("## Security")[1].split("\n## ")[0] if "## Security" in _n1284 else ""
+_brk1284 = _n1284.split("## Breaking changes")[1].split("\n## ")[0] if "## Breaking changes" in _n1284 else ""
+check("1.28.4: Breaking changes says None for members and administrators and names the own process group for operators; Security says no vulnerability is fixed",
+      _brk1284.strip().startswith("None for members or administrators.") and "own process group and session" in _brk1284 and "cgroup" in _brk1284
+      and "No vulnerability is fixed" in _sec1284
+      and "no vulnerability is fixed" in _entry1284 and "None for members or administrators." in _entry1284.split("Breaking changes:")[1])
+_base1284 = (ROOT / "services" / "base.py").read_text(encoding="utf-8")
+_mgr1284 = (ROOT / "services" / "__init__.py").read_text(encoding="utf-8")
+check("1.28.4: what the notes say about the code is what the code has (own session, SIGTERM then 10 s, SIGKILL to the group, 5 s and 2 s waits, 30 s shutdown ceiling, a warning)",
+      "start_new_session=True" in _base1284 and "os.killpg(pgid, sig)" in _base1284 and "signal.SIGKILL" in _base1284
+      and "timeout: float = 10.0" in _base1284 and "KILL_WAIT_SECONDS = 5.0" in _base1284 and "LOG_DRAIN_SECONDS = 2.0" in _base1284
+      and "SHUTDOWN_STOP_CEILING = 30.0" in _mgr1284 and "asyncio.wait(stops, timeout=self.SHUTDOWN_STOP_CEILING)" in _mgr1284
+      and "logger.warning" in _base1284
+      and all(x in _n1284 for x in ("up to 10 seconds", "up to 5 seconds", "up to 2 seconds", "ceiling of 30 seconds", "own session and process group", "side by side"))
+      and "90 seconds" in _n1284 and "uWSGI" in _n1284 and "A warning is logged" in _n1284)
+check("1.28.4: the notes say the restart into 1.28.4 can take up to 90 seconds once more, and the changelog says so too",
+      "The restart into 1.28.4 is still done by the old code, so it can take up to 90 seconds once more" in _n1284
+      and "The restart into 1.28.4 is still done by the old code and can take up to 90 seconds once more" in _entry1284)
+check("1.28.4: the notes and the changelog carry no emoji, no 'quantum-safe' wording and no claim of end-to-end encryption or anonymity",
+      not re.search("[\U0001F000-\U0001FFFF\u2600-\u27BF]", _n1284 + _entry1284)
+      and not re.search(r"quantum[- ](safe|proof|resistant)|end-to-end encrypt|anonymous", _n1284 + _entry1284, re.I))
 
 if failures:
     print(f"\ntest_readme_notes: {len(failures)} FAILED: " + "; ".join(failures))

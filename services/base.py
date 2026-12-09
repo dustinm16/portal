@@ -2,8 +2,10 @@
 
 import asyncio
 import json
+import logging
 import os
 import re
+import signal
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -11,6 +13,8 @@ from pathlib import Path
 from typing import Optional
 
 import aiofiles
+
+logger = logging.getLogger("portal.services")
 
 # PII redaction patterns for service logs
 _LOG_REDACT_PATTERNS = [
@@ -76,6 +80,9 @@ class ManagedService(ABC):
         self.process: Optional[asyncio.subprocess.Process] = None
         self.status = service_data.get('status', 'stopped')
         self._log_task: Optional[asyncio.Task] = None
+        self._pgid: Optional[int] = None  # process group of the child (it leads its own)
+        self._stopping = False  # stop() is running: the reader must not report the exit as a crash
+        self._exit_task: Optional[asyncio.Task] = None  # sees the child exit on its own (see _watch_exit)
         self._db = None  # Set by ServiceManager
         self._on_event = None  # Set by ServiceManager: callable(event, data), for alerts
 
@@ -198,8 +205,14 @@ class ManagedService(ABC):
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 env=env,
-                cwd=cwd
+                cwd=cwd,
+                # Its own session and process group: stop() can then end the
+                # service together with everything it forked (uWSGI workers)
+                # without ever signalling the portal's own group.
+                start_new_session=True
             )
+            self._pgid = self.process.pid
+            self._stopping = False
 
             self.status = 'running'
 
@@ -209,6 +222,7 @@ class ManagedService(ABC):
 
             # Start log reader task
             self._log_task = asyncio.create_task(self._read_process_output())
+            self._exit_task = asyncio.create_task(self._watch_exit(self.process))
 
             await self._log("info", f"Service started with PID {self.process.pid}")
             return True, ""
@@ -229,8 +243,94 @@ class ManagedService(ABC):
                 await self._db.update_service_process_status(self.id, 'error', error_message=error)
             return False, error
 
+    # Seconds to wait for the child to be gone after SIGKILL before giving up.
+    KILL_WAIT_SECONDS = 5.0
+    # Seconds the log reader gets to drain the pipes once the group is dead.
+    LOG_DRAIN_SECONDS = 2.0
+
+    def _kill_group(self, sig: int) -> bool:
+        """Send a signal to the child's whole process group.
+
+        Returns True when a group was signalled, False when none is left (or
+        when the group is not one of ours: it never signals the portal's own
+        group).
+        """
+        pgid = self._pgid
+        if not pgid or pgid <= 1 or pgid == os.getpgrp():
+            return False
+        try:
+            os.killpg(pgid, sig)
+            return True
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return False
+
+    async def _wait_exit(self, timeout: float) -> bool:
+        """Wait until the child has exited, at most ``timeout`` seconds.
+
+        Polls the return code instead of using ``Process.wait()``: that one
+        does not return before the stdout/stderr pipes are closed, and a
+        worker the child left behind keeps them open.
+        """
+        proc = self.process
+        if proc is None:
+            return True
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + max(0.0, timeout)
+        while proc.returncode is None:
+            if loop.time() >= deadline:
+                return False
+            await asyncio.sleep(0.05)
+        return True
+
+    def _reap_group(self) -> bool:
+        """The child has exited without a stop(): kill what it left in its group, then forget the group.
+
+        Done at the moment the exit is seen: the leader has only just gone, so while any member of its
+        group exists the group id cannot belong to an unrelated process, and with no member left
+        killpg finds nothing.  Afterwards ``_pgid`` is None, so nothing signals that number again.
+        """
+        found = self._kill_group(signal.SIGKILL)
+        self._pgid = None
+        if found:
+            note = "Service exited by itself and left processes in its group, sent them SIGKILL"
+            logger.warning(f"Service {self.name}: {note}")
+        return found
+
+    async def _watch_exit(self, proc) -> None:
+        """Notice a child that exits on its own (crash) within half a second and reap its group.
+
+        The log reader cannot do it alone: it only ends when every holder of the pipes is gone, which
+        a hung worker prevents.  A stop() in progress does its own reaping.
+        """
+        while proc.returncode is None:
+            await asyncio.sleep(0.5)
+        if proc is self.process and not self._stopping:
+            self._reap_group()
+
+    def _cancel_exit_task(self) -> None:
+        task, self._exit_task = self._exit_task, None
+        if task is not None and task is not asyncio.current_task() and not task.done():
+            task.cancel()
+
+    def kill_now(self) -> None:
+        """Last resort for portal shutdown: SIGKILL the whole group, no waiting."""
+        self._stopping = True
+        self._cancel_exit_task()
+        if not self._kill_group(signal.SIGKILL) and self.process and self.process.returncode is None:
+            try:
+                self.process.kill()
+            except ProcessLookupError:
+                pass
+
     async def stop(self, timeout: float = 10.0) -> tuple[bool, str]:
         """Stop the service process.
+
+        SIGTERM goes to the child; if it is still running after ``timeout``
+        seconds, SIGKILL goes to its whole process group.  Whatever the child
+        left behind in the group is killed too, also when the child itself
+        exited on SIGTERM.  Every wait is bounded.
 
         Args:
             timeout: Seconds to wait for graceful shutdown
@@ -246,24 +346,57 @@ class ManagedService(ABC):
 
         try:
             await self._log("info", "Stopping service...")
+            self._stopping = True
+            self._cancel_exit_task()
+            # A group is signalled only while it can still be tied to our child: one that had
+            # exited before this call has no claim on its group id any more (it may be reused).
+            was_alive = self.process.returncode is None
+            if not was_alive:
+                self._pgid = None
 
             # Try graceful termination first
-            self.process.terminate()
+            if was_alive:
+                try:
+                    self.process.terminate()
+                except ProcessLookupError:
+                    pass
 
-            try:
-                await asyncio.wait_for(self.process.wait(), timeout=timeout)
-            except asyncio.TimeoutError:
-                await self._log("warn", "Graceful shutdown timed out, killing process")
-                self.process.kill()
-                await self.process.wait()
+            escalated = False
+            if was_alive and not await self._wait_exit(timeout):
+                escalated = True
+                note = (f"Still running {timeout:g} s after SIGTERM, sending SIGKILL "
+                        f"to process group {self._pgid}")
+                logger.warning(f"Service {self.name}: {note}")
+                await self._log("warn", note)
+                if not self._kill_group(signal.SIGKILL):
+                    try:
+                        self.process.kill()
+                    except ProcessLookupError:
+                        pass
+                if not await self._wait_exit(self.KILL_WAIT_SECONDS):
+                    error = (f"Process {self.process.pid} did not exit "
+                             f"{self.KILL_WAIT_SECONDS:g} s after SIGKILL")
+                    logger.error(f"Service {self.name}: {error}")
+                    await self._log("error", error)
+                    return False, error
+            elif was_alive and self._kill_group(signal.SIGKILL):
+                # The child exited but left processes in its group (a hung
+                # worker); they hold the pipes and would outlive the service.
+                note = (f"Service exited but left processes in group {self._pgid}, "
+                        "sent them SIGKILL")
+                logger.warning(f"Service {self.name}: {note}")
+                await self._log("warn", note)
+
+            # Let the log reader take the last lines now that the pipes close
+            if self._log_task:
+                await asyncio.wait({self._log_task}, timeout=self.LOG_DRAIN_SECONDS)
+                if not self._log_task.done():
+                    self._log_task.cancel()
+                self._log_task = None
 
             self.process = None
+            self._pgid = None
             self.status = 'stopped'
-
-            # Cancel log reader
-            if self._log_task:
-                self._log_task.cancel()
-                self._log_task = None
 
             # Update database
             if self._db:
@@ -276,13 +409,17 @@ class ManagedService(ABC):
                 except OSError:
                     pass
 
-            await self._log("info", "Service stopped")
+            await self._log("info", "Service stopped" + (" (killed)" if escalated else ""))
             return True, ""
 
         except Exception as e:
             error = f"Failed to stop: {str(e)}"
             await self._log("error", error)
             return False, error
+
+        finally:
+            # every way out: a later exit of a process that is still ours is reported again
+            self._stopping = False
 
     async def restart(self) -> tuple[bool, str]:
         """Restart the service.
@@ -330,8 +467,9 @@ class ManagedService(ABC):
         except asyncio.CancelledError:
             pass
 
-        # Process exited
-        if self.process and self.process.returncode is not None:
+        # Process exited (a stop that is under way reports for itself)
+        if self.process and self.process.returncode is not None and not self._stopping:
+            self._reap_group()
             code = self.process.returncode
             if code != 0:
                 await self._log("error", f"Process exited with code {code}")

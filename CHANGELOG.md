@@ -4,6 +4,20 @@ All notable changes to Open Relay Portal are listed here, newest first, in the s
 
 ## Unreleased
 
+## [1.28.4](https://github.com/dustinm16/portal/releases/tag/v1.28.4) - 2026-12-09
+
+**v1.28.4 - the portal stops and restarts in bounded time: a managed service that does not exit is killed, with its whole process group**
+
+- Stopping or restarting the portal could take systemd's full stop timeout (90 seconds) and end with a forced kill when a managed service did not exit. Seen on Debian 13 with the search service (uWSGI): the portal's 10-second timeout killed the uWSGI master only, its workers kept the output pipes open, and the portal waited for them without a deadline.
+- Each managed service is now started in its own session (process group). Stopping it sends SIGTERM, waits up to 10 seconds, then sends SIGKILL to the whole group and waits up to 5 seconds for it to be gone; processes left behind in the group are killed too. The portal's shutdown stops all running services side by side, with a ceiling of 30 seconds for the step. A warning is logged when a kill was needed.
+- Tests: the server-side browser bridge test no longer applies its patched listener check to other sessions (it failed intermittently on a faster host); product behaviour is unchanged.
+- Who is affected: installs with a managed service that can ignore SIGTERM or leave workers behind; observed only on Debian 13. Nothing to do. The restart into 1.28.4 is still done by the old code and can take up to 90 seconds once more.
+- Security: no vulnerability is fixed.
+
+Breaking changes: None for members or administrators. For operators: managed services now run in their own process group and session, so a script that signals the portal's process group no longer reaches them; systemd still stops them with the unit (same cgroup).
+
+[Upgrade notes](docs/upgrade-notes/v1.28.4.md) | [GitHub release](https://github.com/dustinm16/portal/releases/tag/v1.28.4)
+
 ## [1.28.3](https://github.com/dustinm16/portal/releases/tag/v1.28.3) - 2026-12-09
 
 **v1.28.3 - the server-side browser starts on systemd 256 and later (Debian 13), and typed text keeps characters that are on no key**

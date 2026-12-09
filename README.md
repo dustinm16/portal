@@ -677,11 +677,11 @@ The upgrade notes below explain each release in detail, including how to go back
 
 Every release has its own page that says what changes and what to do before and after the upgrade (and, from 1.14.0 on, how to go back). The index lists all of them, newest first: [docs/upgrade-notes/](docs/upgrade-notes/README.md). The five newest:
 
+- [Upgrade notes for 1.28.4](docs/upgrade-notes/v1.28.4.md)
 - [Upgrade notes for 1.28.3](docs/upgrade-notes/v1.28.3.md)
 - [Upgrade notes for 1.28.2](docs/upgrade-notes/v1.28.2.md)
 - [Upgrade notes for 1.28.1](docs/upgrade-notes/v1.28.1.md)
 - [Upgrade notes for 1.28.0](docs/upgrade-notes/v1.28.0.md)
-- [Upgrade notes for 1.27.0](docs/upgrade-notes/v1.27.0.md)
 
 If you skip several versions, read every page between your version and the target, oldest first. The list of changes per release is in [CHANGELOG.md](CHANGELOG.md).
 
