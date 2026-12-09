@@ -558,7 +558,7 @@ def probe_targets(portal_port: int, iface_addrs, gateways, resolvers, hidden_ext
     for addr in list(iface_addrs or []) + list(gateways or []) + list(resolvers or []):
         text, _, zone = str(addr).partition("%")
         a = ipaddress.ip_address(text)
-        host = str(a)
+        host = rbrowser_policy._ip_text(a)
         if a.version == 6 and a.is_link_local:
             if not zone:
                 continue

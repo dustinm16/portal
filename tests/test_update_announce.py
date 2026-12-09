@@ -107,10 +107,15 @@ async def body(tmp):
         return h["id"]
 
     async def settle():
+        # The sleep(0) lets the loop run the done callbacks that take a finished task out of the set: Python 3.12 and
+        # later, awaiting gather() of tasks that are all finished returns without giving the loop a turn, so the
+        # loop would spin forever on a task whose callback has not run yet.
         while alerts._tasks:
             await asyncio.gather(*list(alerts._tasks), return_exceptions=True)
+            await asyncio.sleep(0)
         while deliveries():
             await asyncio.gather(*deliveries(), return_exceptions=True)
+            await asyncio.sleep(0)
 
     a = await make_hook("/a")
 

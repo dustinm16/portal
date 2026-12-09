@@ -573,7 +573,7 @@ sudo venv/bin/python server.py serve
 ```
 
 ### Requirements
-- Python 3.11+
+- Python 3.11+. Tested on Debian 12 (Python 3.11, OpenSSL 3.0) and Debian 13 (Python 3.13, OpenSSL 3.5): the full test suite and a staged smoke run pass on both
 - Linux (systemd for service management features)
 - Port 443 (HTTPS) — requires root, or use a higher port in `.env`
 - Optional Web Browser (server-side): the portal running as root on Linux with systemd 249+ and cgroup v2, plus the packages `chromium`, `xvfb`, `x11vnc`, `xauth`, `x11-xserver-utils` and `xsel` (the setup wizard offers them, default No); see [Web Browser (server-side)](#web-browser-server-side)
@@ -677,11 +677,11 @@ The upgrade notes below explain each release in detail, including how to go back
 
 Every release has its own page that says what changes and what to do before and after the upgrade (and, from 1.14.0 on, how to go back). The index lists all of them, newest first: [docs/upgrade-notes/](docs/upgrade-notes/README.md). The five newest:
 
+- [Upgrade notes for 1.28.2](docs/upgrade-notes/v1.28.2.md)
 - [Upgrade notes for 1.28.1](docs/upgrade-notes/v1.28.1.md)
 - [Upgrade notes for 1.28.0](docs/upgrade-notes/v1.28.0.md)
 - [Upgrade notes for 1.27.0](docs/upgrade-notes/v1.27.0.md)
 - [Upgrade notes for 1.26.3](docs/upgrade-notes/v1.26.3.md)
-- [Upgrade notes for 1.26.2](docs/upgrade-notes/v1.26.2.md)
 
 If you skip several versions, read every page between your version and the target, oldest first. The list of changes per release is in [CHANGELOG.md](CHANGELOG.md).
 
@@ -693,7 +693,7 @@ If you skip several versions, read every page between your version and the targe
 - The [upgrade notes index](docs/upgrade-notes/README.md) has one page per release: what changes, what to do, how to go back.
 - Inside the portal, **Admin > Updates** shows whether a newer release exists and applies it (a backup is taken first). Administrators can read the tab; only a superadmin (with a credential that has the `admin` scope) can apply an update, restore or delete a snapshot or create one.
 
-**When the portal asks, and what a check sends.** A superadmin chooses under Admin > Updates: by default GitHub is asked when an administrator opens the Updates tab (at most once an hour, and once a day while a system webhook listens for `update.available`); "Once a day by itself" also asks once a day without anyone looking, for the portal and MediaMTX versions; "Never by itself" asks nothing on its own, so only a superadmin's Check for Updates, `server.py check-updates` or applying an update does. The GitHub check is up to three unauthenticated HTTPS GET requests to `api.github.com` (the latest portal release, the list of releases, asked only when a newer one exists, and the latest MediaMTX release): GitHub sees the server's address and the time, can tell from the pattern whether the installation is behind, and gets nothing about the installation, its members or its version; the only header the portal chooses is a fixed `User-Agent`. The Python package check (`pip list --outdated`, which follows the same setting) asks pypi.org once per installed package, so PyPI sees the server's address, the time, the names (not the versions) of the installed packages and pip's own User-Agent, which names the kernel release, the CPU type and the Python, OpenSSL, glibc, pip and setuptools versions. Applying an update contacts GitHub (and PyPI for pip) whatever the setting; since 1.28.1 every pip command the portal starts (the list, the install and upgrade, the freeze, setup's installs) carries `--disable-pip-version-check`, so pip makes no request of its own to look for a newer pip; none of this is anonymous, and the MediaMTX checksum detects a damaged download, not a compromised release. Details: [upgrade notes for 1.27.0](docs/upgrade-notes/v1.27.0.md).
+**When the portal asks, and what a check sends.** A superadmin chooses under Admin > Updates: by default GitHub is asked when an administrator opens the Updates tab (at most once an hour, and once a day while a system webhook listens for `update.available`); "Once a day by itself" also asks once a day without anyone looking, for the portal and MediaMTX versions; "Never by itself" asks nothing on its own, so only a superadmin's Check for Updates, `server.py check-updates` or applying an update does. The GitHub check is up to three unauthenticated HTTPS GET requests to `api.github.com` (the latest portal release, the list of releases, asked only when a newer one exists, and the latest MediaMTX release): GitHub sees the server's address and the time, can tell from the pattern whether the installation is behind, and gets nothing about the installation, its members or its version; the only header the portal chooses is a fixed `User-Agent`. The Python package check (`pip list --outdated`, which follows the same setting) asks pypi.org once per installed package, so PyPI sees the server's address, the time, the names (not the versions) of the installed packages and pip's own User-Agent, which names the kernel release, the CPU type and the Python, OpenSSL, glibc and pip versions, and the setuptools version where setuptools is installed (a virtual environment made by Python 3.12 or later has none). Applying an update contacts GitHub (and PyPI for pip) whatever the setting; since 1.28.1 every pip command the portal starts (the list, the install and upgrade, the freeze, setup's installs) carries `--disable-pip-version-check`, so pip makes no request of its own to look for a newer pip; none of this is anonymous, and the MediaMTX checksum detects a damaged download, not a compromised release. Details: [upgrade notes for 1.27.0](docs/upgrade-notes/v1.27.0.md).
 
 ![Admin > Updates, checking for updates](docs/screenshots/admin-updates.png)
 *Admin > Updates, the choice of when the portal asks GitHub and what a check sends (a staged demo instance with "Never by itself" selected; it made no update request)*

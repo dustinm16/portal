@@ -15,6 +15,7 @@ on. Nothing here touches the checkout or the host. Run: venv/bin/python -B tests
 import json
 import os
 import shutil
+import ssl
 import sys
 import tempfile
 from pathlib import Path
@@ -301,7 +302,25 @@ async def main():
     res = tc.loopback_handshake(ctx, tc._client_context())
     leaf, _n = tc._first_cert(vals["SSL_CERT"])
     from cryptography.hazmat.primitives import serialization
-    check("issue-server: a context started from the written .env values serves the new certificate", res["ok"] and res["peer_der"] == leaf.public_bytes(serialization.Encoding.DER))
+    main_der = leaf.public_bytes(serialization.Encoding.DER)
+    pq_leaf = tc._first_cert(vals["SSL_PQ_CERT"])[0] if vals.get("SSL_PQ_CERT") else None
+    pq_der = pq_leaf.public_bytes(serialization.Encoding.DER) if pq_leaf is not None else None
+    # With an additional chain loaded, the library picks by the CLIENT's signature algorithms: a client that
+    # advertises ML-DSA (the default context of Python on OpenSSL 3.5) is given the additional certificate, any other
+    # client the main one. Either is the portal's own pair from the written values; no other certificate is served.
+    check("issue-server: a context started from the written .env values serves the new certificate (the main one, or the additional one to a client that accepts ML-DSA)",
+          res["ok"] and res["peer_der"] in (main_der, pq_der) and res["peer_der"] is not None)
+    # a client that stops at TLS 1.2 (ML-DSA certificates are TLS 1.3 only) is always given the classical certificate
+    client12 = tc._client_context()
+    client12.maximum_version = ssl.TLSVersion.TLSv1_2
+    res12 = tc.loopback_handshake(ctx, client12)
+    check("issue-server: a client that cannot do TLS 1.3 is given the main (classical) certificate from the same context",
+          res12["ok"] and res12["version"] == "TLSv1.2" and res12["peer_der"] == main_der, str({k: res12[k] for k in ("ok", "error", "version")}))
+    ctx_main = tc.build_server_context(vals["SSL_CERT"], vals["SSL_KEY"], "", "", "live.example.org", ca_dir, record=False)
+    res_main = tc.loopback_handshake(ctx_main, tc._client_context())
+    check("issue-server: a context with the main pair alone serves the main certificate, on every OpenSSL", res_main["ok"] and res_main["peer_der"] == main_der)
+    check("issue-server: the main certificate is never ML-DSA, Ed25519 or Ed448",
+          cm.describe_public_key(cert=leaf)["family"] not in ("ml-dsa", "ed25519", "ed448"), str(cm.describe_public_key(cert=leaf)))
     both = [n for n in ("live.example.org", "stream.example.org") if tc.covers_hostname(leaf, n)]
     check("issue-server: the new certificate covers HOSTNAME and STREAM_HOSTNAME", both == ["live.example.org", "stream.example.org"], str(both))
     rows = await db.get_audit_log(limit=20, action="certificate.server_issued")

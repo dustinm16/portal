@@ -80,6 +80,30 @@ async def playlist(env, folder=FOLDER, user=OWNER, wait=30):
         await asyncio.sleep(0.2)
 
 
+async def playlist_listing(env, count, folder=FOLDER, user=OWNER, wait=30):
+    """Like playlist(), for a live session: a playlist reload answers 200 with the chunks measured so far (see the
+    live prefix in server._vod_session_playlist), so poll until it lists `count` chunks, as a player reloading it would."""
+    end = time.time() + wait
+    while True:
+        r = await playlist(env, folder=folder, user=user, wait=max(0.0, end - time.time()))
+        if r.status != 200:
+            return r
+        body = await r.text()
+        if len(parse(body)[1]) >= count or time.time() > end:
+            return _Replay(r.status, body)
+        await asyncio.sleep(0.2)
+
+
+class _Replay:
+    """A response that was read already, with the read part of its interface the tests use."""
+
+    def __init__(self, status, body):
+        self.status, self._body = status, body
+
+    async def text(self):
+        return self._body
+
+
 async def segment(env, name, folder=FOLDER, user=OWNER):
     return await env.client.get(f"/api/vods/session/{folder}/{name}", headers={"X-U": str(user)})
 
@@ -634,7 +658,7 @@ async def test_a_chunk_the_browser_cannot_play_makes_the_session_download_only(e
 async def test_the_newest_chunk_of_a_live_session_is_left_out_and_the_playlist_is_not_a_finished_vod(env):
     put_session(env, durations=[2.0, 3.0, 2.0])
     server.active_recordings[7] = {"remote_session_dir": f"/v/{FOLDER}", "user_id": OWNER}
-    r = await playlist(env)
+    r = await playlist_listing(env, 2)
     assert r.status == 200
     lines, items, disc = parse(await r.text())
     assert [n for n, _d in items] == ["chunk_000.ts", "chunk_001.ts"]
@@ -662,7 +686,7 @@ async def test_the_newest_chunk_of_a_live_session_is_left_out_and_the_playlist_i
 async def test_a_live_playlist_reload_keeps_the_measured_chunks_and_never_answers_202_after_the_first_200(env):
     put_session(env, durations=[2.0, 3.0, 2.0])
     server.active_recordings[7] = {"remote_session_dir": f"/v/{FOLDER}", "user_id": OWNER}
-    first = await playlist(env)
+    first = await playlist_listing(env, 2)
     assert first.status == 200 and [n for n, _d in parse(await first.text())[1]] == ["chunk_000.ts", "chunk_001.ts"]
     # the recorder delivers chunk_003 (chunk_002 is finished now) and chunk_002 has no length yet
     env.put(f"{FOLDER}/chunk_003.mkv", clip(2.0, 3))

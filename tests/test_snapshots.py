@@ -21,6 +21,10 @@ import vod_staging  # noqa: E402
 # tests/test_vod_staging.py); these tests are about snapshots, not that rule.
 vod_staging.TEMP_ROOTS = ()
 
+# The scratch folders and files are meant to be private to the account; the account running the test may
+# have umask 0002 (Debian 13 default for a user with its own group), which would make them group-writable.
+os.umask(0o022)
+
 
 def mode(p) -> int:
     return stat.S_IMODE(os.stat(p).st_mode)

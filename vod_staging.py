@@ -70,14 +70,15 @@ def dangerous_reason(path: str, project_root: Optional[str] = None, allow_temp: 
     real = os.path.realpath(path)
     if real == os.sep:
         return "it is the filesystem root"
+    # first: where /tmp is a mount of its own (Debian 13), it is still reported as a shared temporary folder
+    shared = {os.path.realpath(p) for p in ("/tmp", "/var/tmp", tempfile.gettempdir())}
+    if real in shared:
+        return "it is a shared temporary folder"
     try:
         if os.path.ismount(real):
             return "it is the root of a mounted filesystem"
     except OSError:
         pass
-    shared = {os.path.realpath(p) for p in ("/tmp", "/var/tmp", tempfile.gettempdir())}
-    if real in shared:
-        return "it is a shared temporary folder"
     for root in () if allow_temp else TEMP_ROOTS:
         if _inside(real, root):
             return f"it is inside {root}, which a service with PrivateTmp loses on restart"

@@ -653,6 +653,10 @@ def test_dangerous_locations_are_refused_and_left_untouched():
         os.mkdir(mnt)
         with mock.patch("vod_staging.os.path.ismount", lambda p: os.path.realpath(p) == os.path.realpath(mnt)):
             assert "mounted filesystem" in _refused(mnt, project_root=root)
+        # /tmp is called a shared temporary folder also where it is a mount of its own (Debian 13 mounts a tmpfs there)
+        with mock.patch("vod_staging.os.path.ismount", lambda p: os.path.realpath(p) in ("/tmp", "/var/tmp")):
+            for path in ("/tmp", "/var/tmp"):
+                assert "a shared temporary folder" in (vs.dangerous_reason(path, root) or ""), vs.dangerous_reason(path, root)
         # a symlink to a dangerous place is refused too
         os.symlink("/tmp", os.path.join(t, "lnk"))
         assert _refused(os.path.join(t, "lnk"), project_root=root)

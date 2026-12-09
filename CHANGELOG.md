@@ -4,6 +4,22 @@ All notable changes to Open Relay Portal are listed here, newest first, in the s
 
 ## Unreleased
 
+## [1.28.2](https://github.com/dustinm16/portal/releases/tag/v1.28.2) - 2026-12-09
+
+**v1.28.2 - the portal and its tests behave the same on Debian 13 as on Debian 12**
+
+- The portal and its test suite behave the same on Debian 13 (Python 3.13.5, OpenSSL 3.5) as on Debian 12 (Python 3.11, OpenSSL 3.0); the full test suite and a staged smoke run pass on both.
+- The server-side browser's deny list, URL blocklist literals and probe targets write an IPv6 address as hex groups on every Python version (Python 3.13 prints an IPv4-mapped address with a dotted tail, so the text differed by version). The set of blocked networks did not change.
+- A recording staging folder set to `/tmp` or `/var/tmp` is refused as a shared temporary folder also where that folder is a mount of its own (Debian 13 mounts `/tmp` as tmpfs); before, the message there said "mounted filesystem". It was refused either way.
+- Measured on Debian 13 with OpenSSL 3.5.10: the portal's TLS listener negotiates the hybrid group X25519MLKEM768 with an OpenSSL 3.5 client, with no configuration (the library default).
+- Tests only: umask 022 in the backup-uploads and snapshot tests; the issue-server test accepts the additional ML-DSA certificate for a client that advertises ML-DSA; the update announcement test no longer spins on Python 3.12 and later; the update client test expects pip's setuptools field only where setuptools is installed; the live-session playlist tests poll.
+- Documentation: pip's User-Agent carries the setuptools version only where setuptools is installed (a venv made by Python 3.12 or later has none); the README and the 1.27.0 notes say so.
+- Security: there is no security fix in this release; the set of blocked addresses is unchanged.
+
+Breaking changes: None. A script that compares the deny list text of the server-side browser sees hex-group IPv6 text on Python 3.13 where it saw a dotted tail; on Python 3.11 the text is unchanged.
+
+[Upgrade notes](docs/upgrade-notes/v1.28.2.md) | [GitHub release](https://github.com/dustinm16/portal/releases/tag/v1.28.2)
+
 ## [1.28.1](https://github.com/dustinm16/portal/releases/tag/v1.28.1) - 2026-12-09
 
 **v1.28.1 - restored uploads are private, checked MediaMTX tags and downloads, and old server certificates can be pruned**

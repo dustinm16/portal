@@ -52,10 +52,17 @@ try:
     import json as _json
     from pip._internal.network.session import user_agent as _ua
     _info = _json.loads(_ua().split(" ", 1)[1])
+    # pip names setuptools only where the environment has it: a venv made by Python 3.12 or later does not (Debian 13)
+    import importlib.metadata as _md
+    try:
+        _md.version("setuptools")
+        _has_setuptools = True
+    except _md.PackageNotFoundError:
+        _has_setuptools = False
     check("every field named is in the User-Agent pip really builds (distribution name and version, kernel, CPU, Python, OpenSSL, glibc, pip, setuptools)",
           all((_info.get("distro", {}).get("name"), _info.get("distro", {}).get("version"), _info.get("system", {}).get("release"),
                _info.get("cpu"), _info.get("python"), _info.get("openssl_version"), _info.get("distro", {}).get("libc", {}).get("version"),
-               _info.get("installer", {}).get("version"), _info.get("setuptools_version"))), _info)
+               _info.get("installer", {}).get("version"), _info.get("setuptools_version") or not _has_setuptools)), _info)
 except Exception as e:      # pip not importable here: the wording check above still ran
     print("skip: could not read pip's User-Agent:", type(e).__name__)
 

@@ -24,6 +24,10 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 os.environ.setdefault("JWT_SECRET", "x" * 64)
 
+# The scratch folders and files are meant to be private to the account; the account running the test may
+# have umask 0002 (Debian 13 default for a user with its own group), which would make them group-writable.
+os.umask(0o022)
+
 import outbound_guard  # noqa: E402
 
 outbound_guard.install()

@@ -2343,13 +2343,13 @@ _top1281 = re.search(r"^## \[(\d+\.\d+\.\d+)\][^\n]*- (\d{4}-\d\d-\d\d)$", _chg1
 _idx1281 = (ROOT / "docs" / "upgrade-notes" / "README.md").read_text(encoding="utf-8")
 _entry1281 = _chg1281.split("## [1.28.1]")[1].split("## [1.28.0]")[0] if "## [1.28.1]" in _chg1281 else ""
 _title1281 = "restored uploads are private, checked MediaMTX tags and downloads, and old server certificates can be pruned"
-check("1.28.1: VERSION, the top CHANGELOG entry, the notes file and the index agree (1.28.1, 2026-12-09, Breaking changes and both links)",
-      _ver1281 == "1.28.1" and _top1281 is not None and _top1281.group(1) == "1.28.1" and _top1281.group(2) == "2026-12-09"
+check("1.28.1: the CHANGELOG entry, the notes file and the index agree (2026-12-09, Breaking changes and both links); VERSION has moved on with later releases",
+      re.search(r"^## \[1\.28\.1\][^\n]*- 2026-12-09$", _chg1281, re.M) is not None
       and f"| [1.28.1](v1.28.1.md) | 2026-12-09 | {_title1281} |" in _idx1281
       and _idx1281.index("[1.28.1](v1.28.1.md)") < _idx1281.index("[1.28.0](v1.28.0.md)")
       and "(docs/upgrade-notes/v1.28.1.md)" in _entry1281 and "releases/tag/v1.28.1" in _entry1281 and "Breaking changes:" in _entry1281
       and f"**v1.28.1 - {_title1281}**" in _entry1281, f"{_ver1281} {_top1281}")
-check("1.28.1: the README lists the 1.28.1 notes first among the five newest",
+check("1.28.1: the README lists the 1.28.1 notes (then 1.28.0) among the five newest",
       "- [Upgrade notes for 1.28.1](docs/upgrade-notes/v1.28.1.md)\n- [Upgrade notes for 1.28.0](docs/upgrade-notes/v1.28.0.md)" in _readme_now)
 _sec1281 = _n1281.split("## Security")[1].split("\n## ")[0] if "## Security" in _n1281 else ""
 _brk1281 = _n1281.split("## Breaking changes")[1].split("\n## ")[0] if "## Breaking changes" in _n1281 else ""
@@ -2386,6 +2386,50 @@ check("1.28.1: the notes name a stream key answer of 403 next to the 401, the li
       and "`previous.json` of each folder that `.env` names today" in _n1281)
 check("1.28.1: the notes carry no emoji and no 'quantum-safe' wording", not re.search("[\U0001F000-\U0001FFFF\u2600-\u27BF]", _n1281)
       and not re.search(r"quantum[- ](safe|proof|resistant)", _n1281, re.I))
+
+# ---- 1.28.2: Debian 13 and Python 3.13 behave like Debian 12 and Python 3.11 (docs/upgrade-notes/v1.28.2.md) ----
+_n1282_path = ROOT / "docs" / "upgrade-notes" / "v1.28.2.md"
+_n1282 = _n1282_path.read_text(encoding="utf-8") if _n1282_path.is_file() else ""
+_heads1282 = re.findall(r"^## (.+)$", _n1282, re.M)
+check("1.28.2: the notes file exists, is titled 'Upgrade notes for 1.28.2', is short, and has In one minute, Breaking changes, Security, What to do and Going back to 1.28.1, in the order an operator reads them",
+      _n1282.startswith("# Upgrade notes for 1.28.2\n") and len(_n1282.splitlines()) < 60
+      and _heads1282 == ["In one minute", "Breaking changes", "Security", "What to do", "Going back to 1.28.1"], str(_heads1282))
+_ver1282 = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
+_chg1282 = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+_top1282 = re.search(r"^## \[(\d+\.\d+\.\d+)\][^\n]*- (\d{4}-\d\d-\d\d)$", _chg1282, re.M)
+_idx1282 = (ROOT / "docs" / "upgrade-notes" / "README.md").read_text(encoding="utf-8")
+_entry1282 = _chg1282.split("## [1.28.2]")[1].split("## [1.28.1]")[0] if "## [1.28.2]" in _chg1282 else ""
+_title1282 = "the portal and its tests behave the same on Debian 13 as on Debian 12"
+check("1.28.2: VERSION, the top CHANGELOG entry, the notes file and the index agree (1.28.2, 2026-12-09, Breaking changes and both links)",
+      _ver1282 == "1.28.2" and _top1282 is not None and _top1282.group(1) == "1.28.2" and _top1282.group(2) == "2026-12-09"
+      and f"| [1.28.2](v1.28.2.md) | 2026-12-09 | {_title1282} |" in _idx1282
+      and _idx1282.index("[1.28.2](v1.28.2.md)") < _idx1282.index("[1.28.1](v1.28.1.md)")
+      and "(docs/upgrade-notes/v1.28.2.md)" in _entry1282 and "releases/tag/v1.28.2" in _entry1282 and "Breaking changes:" in _entry1282
+      and f"**v1.28.2 - {_title1282}**" in _entry1282, f"{_ver1282} {_top1282}")
+check("1.28.2: the README lists the 1.28.2 notes first among the five newest",
+      "- [Upgrade notes for 1.28.2](docs/upgrade-notes/v1.28.2.md)\n- [Upgrade notes for 1.28.1](docs/upgrade-notes/v1.28.1.md)" in _readme_now)
+_sec1282 = _n1282.split("## Security")[1].split("\n## ")[0] if "## Security" in _n1282 else ""
+_brk1282 = _n1282.split("## Breaking changes")[1].split("\n## ")[0] if "## Breaking changes" in _n1282 else ""
+check("1.28.2: Breaking changes says None and names the deny list text; Security says there is no security fix and the blocked set is unchanged",
+      _brk1282.strip().startswith("None.") and "hex-group IPv6 text on Python 3.13" in _brk1282 and "on Python 3.11 the text is unchanged" in _brk1282
+      and "There is no security fix in this release" in _sec1282 and "unchanged" in _sec1282
+      and "no security fix" in _entry1282 and "None." in _entry1282.split("Breaking changes:")[1])
+check("1.28.2: the notes say what was measured about TLS, exactly, and nothing more (hybrid group, OpenSSL 3.5.10, library default)",
+      "OpenSSL 3.5.10" in _n1282 and "X25519MLKEM768" in _n1282 and "with no configuration" in _n1282 and "OpenSSL 3.5 client" in _n1282
+      and "X25519MLKEM768" in _entry1282 and "OpenSSL 3.5.10" in _entry1282)
+check("1.28.2: what the notes say about the code is what the code has (hex-group text on every version, a mapped address, the shared temporary folder wording)",
+      __import__("rbrowser_policy")._ip_text(__import__("ipaddress").ip_address("::ffff:1.2.3.4")) == "::ffff:102:304"
+      and "::ffff:1.2.3.4" in _n1282 and "::ffff:102:304" in _n1282
+      and __import__("vod_staging").dangerous_reason("/tmp", str(ROOT)) is not None
+      and "shared temporary folder" in _n1282 and "mounted filesystem" in _n1282)
+check("1.28.2: the README names setuptools in pip's User-Agent only where it is installed, the 1.27.0 notes agree, and the README names Debian 13 and Python 3.13 as tested",
+      "and the setuptools version where setuptools is installed" in _readme_now
+      and "glibc, pip and setuptools versions" not in _readme_now
+      and "only where setuptools is installed" in (ROOT / "docs" / "upgrade-notes" / "v1.27.0.md").read_text(encoding="utf-8")
+      and "Debian 13 (Python 3.13, OpenSSL 3.5)" in _readme_now and "Debian 12 (Python 3.11, OpenSSL 3.0)" in _readme_now)
+check("1.28.2: the notes and the changelog carry no emoji, no 'quantum-safe' wording and no claim of end-to-end encryption or anonymity",
+      not re.search("[\U0001F000-\U0001FFFF\u2600-\u27BF]", _n1282 + _entry1282)
+      and not re.search(r"quantum[- ](safe|proof|resistant)|end-to-end|anonymous", _n1282 + _entry1282, re.I))
 
 if failures:
     print(f"\ntest_readme_notes: {len(failures)} FAILED: " + "; ".join(failures))

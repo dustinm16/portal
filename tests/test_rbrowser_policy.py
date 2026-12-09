@@ -130,7 +130,27 @@ check("loopback, mapped loopback and mapped metadata are covered",
 check("the IPv4-compatible and IPv4-translated forms are covered (::127.0.0.1, ::169.254.169.254, ::ffff:0:a9fe:a9fe)",
       all(covers(base, a) for a in ("::127.0.0.1", "::169.254.169.254", "::ffff:0:a9fe:a9fe", "::ffff:0:7f00:1")))
 check("a public address is not covered", not covers(base, "1.1.1.1") and not covers(base, "2606:4700::1111"))
-check("every entry is a valid CIDR with no host bits", all(str(ipaddress.ip_network(c)) == c for c in base))
+def _strict(c):
+    try:
+        return ipaddress.ip_network(c, strict=True)
+    except ValueError:
+        return None
+
+
+check("every entry is a valid CIDR with no host bits", all(_strict(c) is not None for c in base))
+check("no two entries are the same network", len({_strict(c) for c in base}) == len(base))
+check("the text of an address does not depend on the Python version: mapped and compatible forms use hex groups",
+      P._ip_text(ipaddress.ip_address("::ffff:1.2.3.4")) == "::ffff:102:304"
+      and P._ip_text(ipaddress.ip_address("::1.2.3.4")) == "::102:304"
+      and P._ip_text(ipaddress.ip_address("::")) == "::" and P._ip_text(ipaddress.ip_address("::1")) == "::1"
+      and P._ip_text(ipaddress.ip_address("2001:db8:0:0:1:0:0:1")) == "2001:db8::1:0:0:1"
+      and P._ip_text(ipaddress.ip_address("2001:db8:0:1:1:1:1:1")) == "2001:db8:0:1:1:1:1:1"
+      and P._ip_text(ipaddress.ip_address("203.0.113.9")) == "203.0.113.9")
+check("a mapped extra entry and a mapped resolver come out in the same text on every version",
+      P.validate_extra_deny("::ffff:1.2.3.4") == ["::ffff:102:304/128"]
+      and "::ffff:102:304/128" in P.deny_list(["::ffff:1.2.3.4"], [], [], [])
+      and P.deny_list(["::ffff:1.2.3.4", "::ffff:102:304"], [], [], []).count("::ffff:102:304/128") == 1
+      and P.parse_resolv_conf("nameserver ::ffff:1.2.3.4\n") == ["::ffff:102:304"])
 
 d = P.deny_list(["8.8.8.8", "fe80::53%eth0", "[2001:4860:4860::8888]"], [], [], [])
 check("resolver addresses become /32 and /128 entries",

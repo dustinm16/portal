@@ -66,8 +66,32 @@ def _addr(value) -> ipaddress._BaseAddress:
     return ipaddress.ip_address(t)
 
 
+def _ip_text(a) -> str:
+    """The text of an address, the same on every Python version. Python 3.13 prints an IPv4-mapped IPv6 address
+    with a dotted tail (::ffff:1.2.3.4), older versions as hex groups (::ffff:102:304); this always uses the
+    hex groups, the first longest run of two or more zero groups shortened to '::'."""
+    if a.version == 4:
+        return str(a)
+    groups = [(int(a) >> (16 * (7 - i))) & 0xFFFF for i in range(8)]
+    best_at, best_len, i = -1, 1, 0
+    while i < 8:
+        if groups[i] == 0:
+            j = i
+            while j < 8 and groups[j] == 0:
+                j += 1
+            if j - i > best_len:
+                best_at, best_len = i, j - i
+            i = j
+        else:
+            i += 1
+    hexed = [f"{g:x}" for g in groups]
+    if best_at < 0:
+        return ":".join(hexed)
+    return ":".join(hexed[:best_at]) + "::" + ":".join(hexed[best_at + best_len:])
+
+
 def _host(a) -> str:
-    return f"[{a}]" if a.version == 6 else str(a)
+    return f"[{_ip_text(a)}]" if a.version == 6 else str(a)
 
 
 def _iface_item(item):
@@ -91,7 +115,7 @@ def _iface_item(item):
 
 
 def _net_text(net) -> str:
-    return str(net)
+    return f"{_ip_text(net.network_address)}/{net.prefixlen}"
 
 
 def deny_list(resolvers, iface_addrs, gateways, extra) -> list:
@@ -114,16 +138,16 @@ def deny_list(resolvers, iface_addrs, gateways, extra) -> list:
         add(c)
     for r in resolvers or ():
         a = _addr(r)
-        add(f"{a}/{a.max_prefixlen}")
+        add(f"{_ip_text(a)}/{a.max_prefixlen}")
     for item in iface_addrs or ():
         a, plen = _iface_item(item)
-        add(f"{a}/{a.max_prefixlen}")
+        add(f"{_ip_text(a)}/{a.max_prefixlen}")
         floor = ONLINK_MIN_V4 if a.version == 4 else ONLINK_MIN_V6
         if plen is not None and plen >= floor and plen < a.max_prefixlen:
-            add(_net_text(ipaddress.ip_network(f"{a}/{plen}", strict=False)))
+            add(_net_text(ipaddress.ip_network((a, plen), strict=False)))
     for g in gateways or ():
         a = _addr(g)
-        add(f"{a}/{a.max_prefixlen}")
+        add(f"{_ip_text(a)}/{a.max_prefixlen}")
     for c in validate_extra_deny(extra or ()):
         add(c)
     return out
@@ -157,8 +181,8 @@ def parse_resolv_conf(text: str) -> list:
                 a = _addr(parts[1])
             except ValueError:
                 continue
-            if str(a) not in out:
-                out.append(str(a))
+            if _ip_text(a) not in out:
+                out.append(_ip_text(a))
     return out
 
 
@@ -188,7 +212,7 @@ def parse_proc_net_ipv6_route(text: str) -> list:
         if len(f) < 10 or len(f[0]) != 32 or len(f[4]) != 32:
             continue
         if int(f[0], 16) == 0 and int(f[1], 16) == 0 and int(f[4], 16) != 0:
-            a = str(ipaddress.IPv6Address(bytes.fromhex(f[4])))
+            a = _ip_text(ipaddress.IPv6Address(bytes.fromhex(f[4])))
             if a not in out:
                 out.append(a)
     return out
@@ -206,7 +230,7 @@ def parse_proc_net_ipv6_route_scoped(text: str) -> list:
         if int(f[0], 16) == 0 and int(f[1], 16) == 0 and int(f[4], 16) != 0:
             a = ipaddress.IPv6Address(bytes.fromhex(f[4]))
             dev = f[9]
-            text_a = str(a)
+            text_a = _ip_text(a)
             if a.is_link_local and re.fullmatch(r"[A-Za-z0-9._-]{1,15}", dev):
                 text_a = f"{text_a}%{dev}"
             if text_a not in out:
@@ -256,7 +280,7 @@ def validate_extra_deny(value) -> list:
         net = ipaddress.ip_network(e, strict=True)
         if net.prefixlen == 0:
             raise ValueError("a /0 would deny everything")
-        t = str(net)
+        t = _net_text(net)
         if t not in out:
             out.append(t)
     if len(out) > MAX_EXTRA_DENY:
