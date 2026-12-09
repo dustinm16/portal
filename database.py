@@ -248,7 +248,7 @@ def decrypt_message(ciphertext: str) -> str:
     try:
         return decrypt_message_strict(ciphertext)
     except MessageDecryptError as e:
-        logger.warning(f"Message decryption failed (both keys): {e}")
+        logger.warning(f"Message decryption failed (both keys): {migration_error_text(e)}")
         return "[Message could not be decrypted]"
 
 
@@ -265,7 +265,7 @@ def encrypt_config(config_json: str) -> str:
         f = Fernet(get_config_encryption_key())
         return "enc:" + f.encrypt(config_json.encode()).decode()
     except Exception as e:
-        logger.warning(f"Config encryption failed, storing plaintext: {e}")
+        logger.warning(f"Config encryption failed, storing plaintext: {migration_error_text(e)}")
         return config_json
 
 
@@ -2454,7 +2454,7 @@ class Database:
             except Exception as e:
                 err_lower = str(e).lower()
                 if "no such table" not in err_lower:
-                    logger.debug(f"Config encryption migration skipped for {table}: {e}")
+                    logger.debug(f"Config encryption migration skipped for {table}: {migration_error_text(e)}")
         if total:
             await self._connection.commit()
             import logging
@@ -2481,7 +2481,7 @@ class Database:
             rows = await cursor.fetchall()
         except Exception as e:
             if "no such table" not in str(e).lower():
-                logger.debug(f"Stream key migration skipped: {e}")
+                logger.debug(f"Stream key migration skipped: {migration_error_text(e)}")
             return
 
         total = 0
@@ -2577,7 +2577,7 @@ class Database:
                         logger.debug(f"Re-encryption failed for {table} id={row['id']}: {type(e).__name__}")
             except Exception as e:
                 if "no such table" not in str(e).lower():
-                    logger.debug(f"Re-encryption skipped for {table}: {e}")
+                    logger.debug(f"Re-encryption skipped for {table}: {migration_error_text(e)}")
 
         # 2. Re-encrypt stream keys
         try:
@@ -2609,7 +2609,7 @@ class Database:
                     logger.debug(f"Stream key re-encryption failed for id={row['id']}: {type(e).__name__}")
         except Exception as e:
             if "no such table" not in str(e).lower():
-                logger.debug(f"Stream key re-encryption skipped: {e}")
+                logger.debug(f"Stream key re-encryption skipped: {migration_error_text(e)}")
 
         # 3. Re-encrypt chat messages (content + reply_preview)
         chat_total = 0
@@ -2648,7 +2648,7 @@ class Database:
                     logger.debug(f"Chat message re-encryption failed for id={row['id']}: {type(e).__name__}")
         except Exception as e:
             if "no such table" not in str(e).lower():
-                logger.debug(f"Chat message re-encryption skipped: {e}")
+                logger.debug(f"Chat message re-encryption skipped: {migration_error_text(e)}")
 
         # 4. Re-encrypt DM messages
         dm_total = 0
@@ -2687,7 +2687,7 @@ class Database:
                     logger.debug(f"DM re-encryption failed for id={row['id']}: {type(e).__name__}")
         except Exception as e:
             if "no such table" not in str(e).lower():
-                logger.debug(f"DM re-encryption skipped: {e}")
+                logger.debug(f"DM re-encryption skipped: {migration_error_text(e)}")
 
         if total or chat_total or dm_total:
             await self._connection.commit()
@@ -2751,7 +2751,7 @@ class Database:
                     total += 1
         except Exception as e:
             if "no such table" not in str(e).lower():
-                log.debug(f"Reply preview encryption skipped: {e}")
+                log.debug(f"Reply preview encryption skipped: {migration_error_text(e)}")
 
         # 2. Encrypt plaintext poll questions and options
         try:
@@ -2773,7 +2773,7 @@ class Database:
                     total += 1
         except Exception as e:
             if "no such table" not in str(e).lower():
-                log.debug(f"Poll encryption skipped: {e}")
+                log.debug(f"Poll encryption skipped: {migration_error_text(e)}")
 
         # 3. Encrypt plaintext automod action message_text
         try:
@@ -2791,7 +2791,7 @@ class Database:
                     total += 1
         except Exception as e:
             if "no such table" not in str(e).lower():
-                log.debug(f"Automod encryption skipped: {e}")
+                log.debug(f"Automod encryption skipped: {migration_error_text(e)}")
 
         if total:
             await self._connection.commit()
@@ -2941,7 +2941,7 @@ class Database:
                     total += 1
         except Exception as e:
             if "no such table" not in str(e).lower():
-                log.debug(f"Notification encryption skipped: {e}")
+                log.debug(f"Notification encryption skipped: {migration_error_text(e)}")
 
         # 2. Encrypt automod_rules config
         try:
@@ -2959,7 +2959,7 @@ class Database:
                     total += 1
         except Exception as e:
             if "no such table" not in str(e).lower():
-                log.debug(f"Automod rules encryption skipped: {e}")
+                log.debug(f"Automod rules encryption skipped: {migration_error_text(e)}")
 
         # 3. Encrypt audit_log details
         try:
@@ -2977,7 +2977,7 @@ class Database:
                     total += 1
         except Exception as e:
             if "no such table" not in str(e).lower():
-                log.debug(f"Audit log encryption skipped: {e}")
+                log.debug(f"Audit log encryption skipped: {migration_error_text(e)}")
 
         if total:
             await self._connection.commit()
@@ -4408,7 +4408,7 @@ class Database:
                     except FileNotFoundError:
                         pass
                     except OSError as e:
-                        logger.warning(f"Retention: could not remove recording file {name}: {e}")
+                        logger.warning(f"Retention: could not remove recording file {name}: {migration_error_text(e)}")
                         continue
                 await self.conn.execute("DELETE FROM recordings WHERE id = ?", (row["id"],))
                 removed += 1
@@ -4452,7 +4452,7 @@ class Database:
                 except FileNotFoundError:
                     continue
                 except OSError as e:
-                    logger.warning(f"Retention: could not remove orphan recording file {name}: {e}")
+                    logger.warning(f"Retention: could not remove orphan recording file {name}: {migration_error_text(e)}")
         finally:
             os.close(dir_fd)
         return removed
@@ -5139,7 +5139,7 @@ class Database:
             await self.conn.commit()
             return True
         except Exception as e:
-            logger.error(f"add_connection_share failed: {e}")
+            logger.error(f"add_connection_share failed: {migration_error_text(e)}")
             return False
 
     async def remove_connection_share(self, connection_id: int, grantee_id: int) -> bool:
@@ -5225,7 +5225,7 @@ class Database:
             await self.conn.commit()
             return True
         except Exception as e:
-            logger.error(f"add_service_grant failed: {e}")
+            logger.error(f"add_service_grant failed: {migration_error_text(e)}")
             return False
 
     async def remove_service_grant(self, service_id: int, grantee_id: int) -> bool:
@@ -8147,12 +8147,12 @@ class Database:
                 chat_uploads.finalize_sync, self.db_path, self.chat_upload_dir, left,
                 decrypt_message_strict, scan, True)
         except chat_uploads.Undecryptable as e:
-            logger.warning(f"Chat upload cleanup skipped: a message could not be decrypted ({e})")
+            logger.warning(f"Chat upload cleanup skipped: a message could not be decrypted ({migration_error_text(e)})")
             stats.setdefault("skipped", "a message could not be decrypted, so its upload links are unknown")
             return
         except Exception as e:
-            logger.warning(f"Chat upload cleanup skipped: {type(e).__name__}: {e}")
-            stats.setdefault("skipped", f"{type(e).__name__}: {e}")
+            logger.warning(f"Chat upload cleanup skipped: {type(e).__name__}: {migration_error_text(e)}")
+            stats.setdefault("skipped", f"{type(e).__name__}: {migration_error_text(e)}")
             return
         stats["files"] += files
         stats["bytes"] += size
@@ -8210,7 +8210,7 @@ class Database:
                 try:
                     await on_batch(batch)
                 except Exception as e:
-                    logger.warning(f"Purge batch callback failed: {type(e).__name__}: {e}")
+                    logger.warning(f"Purge batch callback failed: {type(e).__name__}: {migration_error_text(e)}")
             await asyncio.sleep(0)
         if not collect:
             await self._remove_unreferenced_uploads(names, stats)
@@ -8356,10 +8356,10 @@ class Database:
                 report["deleted"], report["deleted_bytes"] = files, size
         except chat_uploads.Undecryptable as e:
             report["skipped"] = "a message could not be decrypted, so its links are unknown"
-            logger.warning(f"[Retention] Orphan chat upload sweep skipped: {report['skipped']} ({e})")
+            logger.warning(f"[Retention] Orphan chat upload sweep skipped: {report['skipped']} ({migration_error_text(e)})")
             return report
         except Exception as e:
-            report["skipped"] = f"the reference check could not complete ({type(e).__name__}: {e})"
+            report["skipped"] = f"the reference check could not complete ({type(e).__name__}: {migration_error_text(e)})"
             logger.warning(f"[Retention] Orphan chat upload sweep skipped: {report['skipped']}")
             return report
         report["orphans"] = len(candidates)
@@ -10039,7 +10039,7 @@ class Database:
                     accessible = {c["id"] for c in await self.get_accessible_channels(user_id, user_role)}
                 except Exception as e:
                     logger.error(f"Search: the accessible channels could not be looked up, "
-                                 f"no channel is searched: {e}")
+                                 f"no channel is searched: {migration_error_text(e)}")
                     accessible = set()
             if parsed.in_channels or parsed.not_in_channels:
                 wanted, unwanted = set(parsed.in_channels), set(parsed.not_in_channels)
@@ -10166,7 +10166,7 @@ class Database:
                 params + [limit, offset])
             hits = [dict(r) for r in await cursor.fetchall()]
         except Exception as e:
-            logger.warning(f"Search failed: {e}")
+            logger.warning(f"Search failed: {migration_error_text(e)}")
             return [], 0
         for h in hits:
             h["source"] = source
@@ -10331,7 +10331,7 @@ class Database:
                          has_image, has_file, has_link, row["created_at"]))
                     added += 1
                 except Exception as e:
-                    logger.debug(f"Search backfill skipped {source} message {row['id']}: {e}")
+                    logger.debug(f"Search backfill skipped {source} message {row['id']}: {migration_error_text(e)}")
             new_last = rows[-1]["id"]
             raw.execute(
                 """INSERT INTO settings (key, value, updated_at)

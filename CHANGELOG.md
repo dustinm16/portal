@@ -4,6 +4,25 @@ All notable changes to Open Relay Portal are listed here, newest first, in the s
 
 ## Unreleased
 
+## [1.28.1](https://github.com/dustinm16/portal/releases/tag/v1.28.1) - 2026-12-09
+
+**v1.28.1 - restored uploads are private, checked MediaMTX tags and downloads, and old server certificates can be pruned**
+
+- Restored member uploads (`restore-archive --with-uploads`, `--uploads-into`) are created 0700 (folders) and 0600 (files) from the start; they were 0755 and 0644, so every local account could read members' private chat and DM attachments. A target folder that group or other can write to is refused with what to do.
+- The live member uploads (chat and direct-message attachments, emotes, thumbnails) are created 0700 and 0600 from the start, and one background pass at start tightens what older releases wrote (0755 and 0644, readable by every local account): every folder and regular file when the portal runs as root (only what its own account owns otherwise), links skipped, changes made through open descriptors, no bit ever added, no owner changed, capped, recorded in the settings.
+- `setup.py` (install-mediamtx) also caps the body of a redirect answer (64 KB) next to the archive (150 MB) and checksum file (64 KB) limits; an oversized answer is refused with a message and the old binary stays.
+- A MediaMTX release tag from GitHub's API must be exactly `vX.Y.Z` (ASCII digits) before any download address is built, in the update check, Apply and `setup.py`.
+- Every pip command the portal starts carries `--disable-pip-version-check`, so pip asks PyPI nothing of its own.
+- `server.py make-cert --prune [--yes]` lists the old server certificate folders under `data/certs` that nothing uses (with creation time and key type) and deletes them only on `--yes` or a typed word; the pair the last "own certificate authority" run replaced is kept, and so is what the record of the pair `.env` names today says it replaced. The Transport security card shows the count and the command. The command takes the `.env` lock that issue-server now holds from the move of its folder to the `.env` write; for folders made by 1.28.0 (no record) the newest unused one is kept.
+- The error text that `database.py` and the encryption migrations log goes through `migration_error_text` (every except block of `database.py`: the chat upload clean-up and its report, the sweep, the search), so a text cell that is not valid UTF-8 cannot reach those log lines or the report. Log lines written elsewhere in the server are unchanged.
+- The uploads start pass skips the whole folder when `static` or `static/uploads` is a link (one warning, no marker) and leaves files with more than one name as they are. Emote categories are limited to 1-32 letters, digits, spaces, underscores and dashes on create and change (existing ones are untouched); a body that is not an object, or a name or category that is not text, answers `400`.
+- Fixed: creating, changing and deleting a custom emote (`POST /api/emotes`, `PUT` and `DELETE /api/emotes/{id}`) answered `500` for everyone since emotes were added in 1.1.0; administrators, superadmins and moderators can manage them again, members get `403`.
+- Security: items 1, 2, 3 and 6 above are hardening of the paths named.
+
+Breaking changes: restored uploads and the live uploads are 0700 and 0600 (another local account, or a web server reading `static/uploads` directly, loses access); a MediaMTX version must be exactly `X.Y.Z` or `vX.Y.Z` (`V1.2.3`, `vv1.2.3` and a trailing line break are refused); folders made by "use the portal's own certificate authority" hold a `previous.json`; `GET /api/admin/transport` has a new field `unused_certificates`; `make-cert` has `--prune` and `--yes`; a category given for an emote must be 1-32 letters, digits, spaces, underscores or dashes (and not `__proto__`).
+
+[Upgrade notes](docs/upgrade-notes/v1.28.1.md) | [GitHub release](https://github.com/dustinm16/portal/releases/tag/v1.28.1)
+
 ## [1.28.0](https://github.com/dustinm16/portal/releases/tag/v1.28.0) - 2026-12-04
 
 **v1.28.0 - post-quantum certificates, a private certificate authority and an honest transport status**

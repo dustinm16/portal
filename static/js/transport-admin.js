@@ -69,6 +69,12 @@
         var names = (ssh.offered_first || []).join(', ');
         out.push(['Outbound SSH', (names ? 'offers first: ' + names : 'unknown') + '. The far end decides.']);
         out.push(['Live video (MediaMTX)', str((f.media || {}).note)]);
+        var un = f.unused_certificates || {};
+        if (typeof un.count === 'number' && un.count > 0) {
+            out.push(['Old server certificate folders', un.count + (un.count === 1 ? ' folder' : ' folders') +
+                ' under data/certs hold a private key that .env does not use. List them, and delete them only on your say, with: ' +
+                str(un.command, 'venv/bin/python server.py make-cert --prune') + ' (nothing is deleted without --yes or a typed confirmation).']);
+        }
         if (f.restart_pending) out.push(['Restart', 'The certificate files named in .env differ from the ones the running server uses: restart the portal to use them.']);
         return out;
     }

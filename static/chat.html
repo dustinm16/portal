@@ -3651,7 +3651,7 @@
         // @Mention autocomplete state
         // Custom emotes catalog
         let customEmotes = new Map();        // name → url
-        let customEmotesByCategory = {};     // category → [{name, url}]
+        let customEmotesByCategory = Object.create(null);     // category → [{name, url}]; no prototype, so a category named __proto__ or constructor is only a key
 
         async function loadCustomEmotes() {
             try {
@@ -3659,7 +3659,7 @@
                 if (!res.ok) return;
                 const data = await res.json();
                 customEmotes.clear();
-                customEmotesByCategory = {};
+                customEmotesByCategory = Object.create(null);
                 for (const e of data.emotes || []) {
                     customEmotes.set(e.name, e.url);
                     if (!customEmotesByCategory[e.category]) {

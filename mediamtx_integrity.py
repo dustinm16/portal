@@ -19,6 +19,7 @@ from urllib.parse import urlsplit
 CHECKSUM_ASSET = "checksums.sha256"
 MAX_ARCHIVE_BYTES = 150 << 20      # the Linux archives are about 20 to 30 MB
 MAX_CHECKSUM_BYTES = 64 << 10      # one line per asset, a few KB
+MAX_REDIRECT_BODY_BYTES = 64 << 10  # the body of a 3xx answer, which urllib reads to the end before it follows the redirect
 
 _LINE_RE = re.compile(r"^([0-9a-fA-F]{64})[ \t]+\*?(.+?)\s*$")
 
@@ -59,12 +60,26 @@ class IntegrityError(RuntimeError):
     """The archive cannot be trusted to be the one the release published; the message says why."""
 
 
+_TAG_RE = re.compile(r"v?[0-9]+\.[0-9]+\.[0-9]+")      # ASCII digits only; fullmatch, so no trailing newline either
+
+
+def tag_version(tag) -> str:
+    """The version (X.Y.Z, no leading v) of a release tag, or raise IntegrityError. The one check every download
+    address passes before it is built: a tag GitHub's API returns is data from outside and never goes into an address
+    unless it is exactly `v?X.Y.Z`."""
+    if not isinstance(tag, str) or len(tag) > 40 or not _TAG_RE.fullmatch(tag):
+        shown = repr(tag)[:40] if not isinstance(tag, str) else repr(tag[:40])
+        raise IntegrityError(f"the release tag {shown} is not a version number (expected X.Y.Z); nothing was downloaded")
+    return tag[1:] if tag[:1] == "v" else tag
+
+
 def archive_name(version: str) -> str:
-    return f"mediamtx_v{version}_linux_amd64.tar.gz"
+    return f"mediamtx_v{tag_version(version)}_linux_amd64.tar.gz"
 
 
 def release_urls(base: str, version: str) -> tuple:
     """(archive URL, checksum file URL) of one release, both from the same release path."""
+    version = tag_version(version)
     root = f"{base.rstrip('/')}/bluenviron/mediamtx/releases/download/v{version}"
     return f"{root}/{archive_name(version)}", f"{root}/{CHECKSUM_ASSET}"
 

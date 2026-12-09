@@ -166,6 +166,7 @@ import vod_staging
 import vod_play
 import automod
 import chat_search
+import upload_modes
 import schema_state
 import secevents
 import apikey_policy
@@ -7694,14 +7695,14 @@ async def http_upload_stream_thumbnail(request: web.Request) -> web.Response:
         # Generate unique filename
         filename = f"{uuid.uuid4().hex}{ext}"
         upload_dir = Path(__file__).parent / "static" / "uploads" / "thumbnails"
-        upload_dir.mkdir(parents=True, exist_ok=True)
+        upload_modes.make_dir(upload_dir)
         filepath = upload_dir / filename
 
         # Read and save file (limit to 5MB)
         size = 0
         max_size = 5 * 1024 * 1024  # 5MB
 
-        with open(filepath, "wb") as f:
+        with upload_modes.open_new(filepath) as f:
             while True:
                 chunk = await field.read_chunk()
                 if not chunk:
@@ -17518,12 +17519,22 @@ def _transport_env_pending() -> bool:
         ("SSL_PQ_CERT", Config.SSL_PQ_CERT), ("SSL_PQ_KEY", Config.SSL_PQ_KEY)) if k in env)
 
 
+def _unused_certificates_facts(env_path: Optional[str] = None) -> dict:
+    """How many old certificate folders under data/certs nothing uses (a count and the command, no names, no paths)."""
+    try:
+        n = len(cert_manager.list_unused_pairs(Config.DATA_CERTS_DIR, env_path or str(Path(__file__).parent / ".env")))
+        return {"count": n, "command": cert_manager.PRUNE_COMMAND}
+    except Exception:
+        return {"count": None, "command": cert_manager.PRUNE_COMMAND}
+
+
 def transport_status_facts() -> dict:
     """What `GET /api/admin/transport` and `server.py check-tls` show (blocking: run it in a thread)."""
     facts = tls_context.transport_status(
         Config.SSL_CERT, Config.SSL_KEY, hostname=Config.HOSTNAME, ca_dir=_cert_ca_dir(),
         pq_cert=Config.SSL_PQ_CERT, pq_key=Config.SSL_PQ_KEY, outbound_ssh=_transport_ssh_facts())
     facts["restart_pending"] = _transport_env_pending()
+    facts["unused_certificates"] = _unused_certificates_facts()
     return facts
 
 
@@ -26020,11 +26031,11 @@ async def http_upload_chat_image(request: web.Request) -> web.Response:
 
         filename = f"{uuid.uuid4().hex}{file_ext}"
         upload_dir = Path(__file__).parent / "static" / "uploads" / "chat"
-        upload_dir.mkdir(parents=True, exist_ok=True)
+        upload_modes.make_dir(upload_dir)
         filepath = upload_dir / filename
 
         size = 0
-        with open(filepath, "wb") as f:
+        with upload_modes.open_new(filepath) as f:
             while True:
                 chunk = await field.read_chunk()
                 if not chunk:
@@ -26065,6 +26076,23 @@ _RESERVED_EMOTE_NAMES = {
 }
 
 
+_EMOTE_NAME_RE = re.compile(r'[a-zA-Z0-9_]{2,32}')
+_EMOTE_CATEGORY_RE = re.compile(r'[A-Za-z0-9 _-]{1,32}')
+_EMOTE_NAME_ERROR = "Name must be 2-32 alphanumeric/underscore characters"
+_EMOTE_CATEGORY_ERROR = "Category must be 1-32 letters, digits, spaces, underscores or dashes"
+_EMOTE_CATEGORY_REFUSED = {"__proto__"}      # fits the pattern, but is the one key a plain object cannot hold as data
+
+
+def _emote_category_ok(category) -> bool:
+    return category is not None and bool(_EMOTE_CATEGORY_RE.fullmatch(category)) and category not in _EMOTE_CATEGORY_REFUSED
+
+
+def _emote_text(value):
+    """A str without leading or trailing spaces, or None when the value is not text (a number, a list). Only spaces
+    are stripped, on create and on update alike: a tab or a line break at either end makes the value invalid."""
+    return value.strip(" ") if isinstance(value, str) else None
+
+
 async def http_list_emotes(request: web.Request) -> web.Response:
     """List all custom emotes (any authenticated user)."""
     token = await authenticate_request(request)
@@ -26081,7 +26109,7 @@ async def http_upload_emote(request: web.Request) -> web.Response:
     token = await authenticate_request(request)
     if not token:
         return unauthorized_response(request)
-    user = await db.get_user(token.user_id)
+    user = await db.get_user_by_id(token.user_id)
     user_role = (user.get("role") or ("superadmin" if user.get("is_admin") else "user")) if user else "user"
     if user_role not in ("admin", "superadmin", "moderator"):
         return web.json_response({"error": "Admin or moderator required"}, status=403)
@@ -26100,9 +26128,9 @@ async def http_upload_emote(request: web.Request) -> web.Response:
             if field is None:
                 break
             if field.name == "name":
-                fields["name"] = (await field.read(decode=True)).strip()
+                fields["name"] = (await field.read(decode=True)).decode("utf-8", "replace")
             elif field.name == "category":
-                fields["category"] = (await field.read(decode=True)).strip()
+                fields["category"] = (await field.read(decode=True)).decode("utf-8", "replace")
             elif field.name == "file":
                 content_type = field.headers.get(aiohttp.hdrs.CONTENT_TYPE, "")
                 if content_type not in EMOTE_TYPES:
@@ -26120,11 +26148,15 @@ async def http_upload_emote(request: web.Request) -> web.Response:
                     chunks.append(chunk)
                 file_data = b"".join(chunks)
 
-        name = fields.get("name", "")
-        category = (fields.get("category") or "General").strip()[:32]
+        name = _emote_text(fields.get("name", "")) or ""
+        category = _emote_text(fields.get("category") or "General")
+        if category == "":
+            category = "General"
 
-        if not name or not re.match(r'^[a-zA-Z0-9_]{2,32}$', name):
-            return web.json_response({"error": "Name must be 2-32 alphanumeric/underscore characters"}, status=400)
+        if not name or not _EMOTE_NAME_RE.fullmatch(name):
+            return web.json_response({"error": _EMOTE_NAME_ERROR}, status=400)
+        if not _emote_category_ok(category):
+            return web.json_response({"error": _EMOTE_CATEGORY_ERROR}, status=400)
 
         if name.lower() in _RESERVED_EMOTE_NAMES:
             return web.json_response({"error": "Name conflicts with built-in shortcode"}, status=409)
@@ -26138,9 +26170,9 @@ async def http_upload_emote(request: web.Request) -> web.Response:
 
         filename = f"{uuid.uuid4().hex}{file_ext}"
         upload_dir = Path(__file__).parent / "static" / "uploads" / "emotes"
-        upload_dir.mkdir(parents=True, exist_ok=True)
+        upload_modes.make_dir(upload_dir)
         filepath = upload_dir / filename
-        with open(filepath, "wb") as f:
+        with upload_modes.open_new(filepath) as f:
             f.write(file_data)
 
         emote = await db.create_custom_emote(name, filename, category, token.user_id)
@@ -26158,7 +26190,7 @@ async def http_update_emote(request: web.Request) -> web.Response:
     token = await authenticate_request(request)
     if not token:
         return unauthorized_response(request)
-    user = await db.get_user(token.user_id)
+    user = await db.get_user_by_id(token.user_id)
     user_role = (user.get("role") or ("superadmin" if user.get("is_admin") else "user")) if user else "user"
     if user_role not in ("admin", "superadmin", "moderator"):
         return web.json_response({"error": "Admin or moderator required"}, status=403)
@@ -26173,16 +26205,21 @@ async def http_update_emote(request: web.Request) -> web.Response:
     except Exception:
         return web.json_response({"error": "Invalid JSON"}, status=400)
 
+    if not isinstance(body, dict):
+        return web.json_response({"error": "Invalid JSON"}, status=400)
+
     name = body.get("name")
     category = body.get("category")
-    if category is not None:
-        category = str(category).strip()[:32]
-
     if name is not None:
-        if not re.match(r'^[a-zA-Z0-9_]{2,32}$', name):
-            return web.json_response({"error": "Name must be 2-32 alphanumeric/underscore characters"}, status=400)
+        name = _emote_text(name)
+        if name is None or not _EMOTE_NAME_RE.fullmatch(name):
+            return web.json_response({"error": _EMOTE_NAME_ERROR}, status=400)
         if name.lower() in _RESERVED_EMOTE_NAMES:
             return web.json_response({"error": "Name conflicts with built-in shortcode"}, status=409)
+    if category is not None:
+        category = _emote_text(category)
+        if not _emote_category_ok(category):
+            return web.json_response({"error": _EMOTE_CATEGORY_ERROR}, status=400)
 
     if name is not None:
         existing = await db.get_custom_emote_by_name(name)
@@ -26200,7 +26237,7 @@ async def http_delete_emote(request: web.Request) -> web.Response:
     token = await authenticate_request(request)
     if not token:
         return unauthorized_response(request)
-    user = await db.get_user(token.user_id)
+    user = await db.get_user_by_id(token.user_id)
     user_role = (user.get("role") or ("superadmin" if user.get("is_admin") else "user")) if user else "user"
     if user_role not in ("admin", "superadmin", "moderator"):
         return web.json_response({"error": "Admin or moderator required"}, status=403)
@@ -35394,6 +35431,49 @@ def _rbrowser_revoked(user_id: int, spared) -> None:
 _uploads_root_cache: Optional[tuple] = None
 
 
+UPLOADS_PASS_CAP = upload_modes.DEFAULT_CAP
+
+
+async def tighten_uploads_at_start() -> Optional[dict]:
+    """Member uploads written by older releases are 0644 in 0755 folders: one bounded pass removes the group and other
+    bits (never adds one) below the uploads root, whatever the owner when the portal runs as root and only what it owns
+    otherwise, never through a link. It
+    runs in a thread after start; a setting remembers that it finished, and later starts only look at the root and its
+    direct folders (and run the pass again when one of them is wide). Returns the pass's counts, or None when nothing ran."""
+    root = STATIC_DIR / "uploads"          # not resolved: a link in the way must be seen, not followed
+    below = STATIC_DIR.parent
+    if upload_modes.root_is_link(root, below):
+        logger.warning("Member uploads: the uploads folder (static or static/uploads) is a link and was left as it is; "
+                       "the private-mode pass did not run. Run `chmod -R go-rwx` on the folder it points to if it should be private.")
+        return None
+    if not root.is_dir():
+        return None
+    try:
+        done = await db.get_setting(upload_modes.MARKER_SETTING)
+    except Exception:
+        done = None
+    if done and await asyncio.to_thread(upload_modes.cheap_check, root, None, None, below):
+        return None
+    res = await asyncio.to_thread(upload_modes.tighten_tree, root, None, UPLOADS_PASS_CAP, None, below)
+    if res.get("linked"):
+        logger.warning("Member uploads: the uploads folder is a link and was left as it is; the private-mode pass did not run and files there keep their current modes.")
+        return None
+    if res["capped"]:
+        logger.warning(f"Member uploads: the private-mode pass stopped after {res['seen']} entries ({res['changed']} changed); "
+                       f"the rest was left as it is. Run `chmod -R go-rwx static/uploads` to finish it.")
+        return res
+    owners = ("owners not checked: the portal runs as root" if res["any_owner"]
+              else f"{res['not_owned']} not owned by the portal's account, left as they are")
+    logger.info(f"Member uploads: removed group and other access on {res['changed']} of {res['seen']} entries "
+                f"({res['skipped']} skipped as links or special files; {res['multi_name']} with more than one name left as they are; "
+                f"{owners})")
+    try:
+        await db.set_setting(upload_modes.MARKER_SETTING, datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+    except Exception as e:
+        logger.warning(f"Could not record the private-mode pass: {type(e).__name__}")
+    return res
+
+
 def _uploads_root() -> Path:
     """The resolved static/uploads directory, worked out once (again only if STATIC_DIR itself is changed)."""
     global _uploads_root_cache
@@ -36493,6 +36573,7 @@ class PortalServer:
         self._shutdown_event = asyncio.Event()
         self._vod_recovery_task = None
         self._search_backfill_task = None
+        self._uploads_pass_task = None
         self._saved_task = None
         self._schedule_task = None
         self._viewer_task = None
@@ -36671,6 +36752,9 @@ class PortalServer:
 
         # Start unified data retention cleanup task
         asyncio.create_task(self._data_cleanup_task())
+
+        # Member uploads written by older releases: one bounded pass in the background (see tighten_uploads_at_start)
+        self._uploads_pass_task = asyncio.create_task(self._uploads_private_pass())
 
         # Operator flags for old messages in the search index: a background pass in
         # small batches (never in staged mode; a staged check starts it on purpose)
@@ -36883,6 +36967,16 @@ class PortalServer:
                 await asyncio.sleep(_saved_tick_interval())
         except asyncio.CancelledError:
             return
+
+    async def _uploads_private_pass(self) -> None:
+        """Background: tighten the modes of member uploads written by older releases (never delays start-up, never raises)."""
+        try:
+            await asyncio.sleep(2)
+            await tighten_uploads_at_start()
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            logger.warning(f"Member uploads: the private-mode pass failed: {type(e).__name__}")
 
     async def _data_cleanup_task(self) -> None:
         """Unified data retention cleanup — interval configurable via settings."""
@@ -37248,6 +37342,8 @@ class PortalServer:
 
         # Stop the periodic VOD recovery before the recordings finish
         await self._cancel_vod_recovery()
+        if self._uploads_pass_task is not None and not self._uploads_pass_task.done():
+            self._uploads_pass_task.cancel()
         if self._search_backfill_task is not None and not self._search_backfill_task.done():
             self._search_backfill_task.cancel()   # resumes from its stored position at the next start
 
@@ -37642,6 +37738,10 @@ def main():
                            help="With --ca --replace: replace a CA that exists without asking (without it you type 'replace' at a terminal)")
     make_cert.add_argument("--install", action="store_true",
                            help="Also point .env at the new files, after the same checks as the admin routes (this server can load them; ecdsa-p256 or rsa-4096 only: not ML-DSA, not ed25519)")
+    make_cert.add_argument("--prune", action="store_true",
+                           help="List the certificate folders under data/certs that .env does not use (with creation time and key type) and delete them only with --yes or after typing 'delete'. The pair the last 'use the portal's own certificate authority' run replaced is kept as the way back; certs/, data/ca and anything .env names are never touched. Refuses when .env cannot be read.")
+    make_cert.add_argument("--yes", dest="prune_yes", action="store_true",
+                           help="With --prune: delete without asking")
     subparsers.add_parser("maintenance-off", help="Clear the global maintenance flag (works while the server runs or is stopped)")
     subparsers.add_parser("clear-bans", help="Remove every IP block from the database (run with the server stopped)")
     subparsers.add_parser("cf-ranges-reset", help="Forget the saved Cloudflare range list so the built-in one is used (run with the server stopped)")
@@ -37772,6 +37872,16 @@ def main():
         print(tls_context.format_status(transport_status_facts()))
         sys.exit(0)
     elif args.command == "make-cert":
+        if args.prune_yes and not args.prune:
+            print("make-cert: --yes only goes with --prune", file=sys.stderr)
+            sys.exit(2)
+        if args.prune:
+            if args.install or args.ca or args.replace or args.yes_replace or args.out or args.hostname:
+                print("make-cert: --prune stands alone: it makes nothing and installs nothing", file=sys.stderr)
+                sys.exit(2)
+            sys.exit(cert_manager.cli_prune(
+                Config.DATA_CERTS_DIR, str(Path(__file__).parent / ".env"), assume_yes=args.prune_yes,
+                ask=(input if sys.stdin.isatty() else None)))
         sys.exit(cert_manager.cli_make_cert(
             args.key_type, args.hostname or Config.HOSTNAME, Config.DATA_CERTS_DIR,
             str(Path(__file__).parent / ".env"), out_dir=args.out, use_ca=args.ca, ca_type=args.ca_type,

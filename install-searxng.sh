@@ -62,12 +62,12 @@ fi
 log "Installing SearXNG into the venv (this compiles lxml etc, ~2-4 min)"
 sudo -H -u "${SEARXNG_USER}" bash -euo pipefail <<EOF
 source "${SEARXNG_VENV}/bin/activate"
-pip install --upgrade pip setuptools wheel
+pip install --disable-pip-version-check --upgrade pip setuptools wheel
 # Build prerequisites: SearXNG's setup.py imports searx/__init__.py which pulls in
 # msgspec at build time, so with --no-build-isolation these must be present first.
-pip install --upgrade pyyaml msgspec typing-extensions pybind11
+pip install --disable-pip-version-check --upgrade pyyaml msgspec typing-extensions pybind11
 cd "${SEARXNG_SRC}"
-pip install --use-pep517 --no-build-isolation -e .
+pip install --disable-pip-version-check --use-pep517 --no-build-isolation -e .
 EOF
 
 log "Creating ${SETTINGS_DIR} (settings.yml generated at runtime by the portal)"

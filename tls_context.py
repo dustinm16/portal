@@ -21,6 +21,7 @@ so the tests can run it under any interpreter, among them the one on a newer Ope
 
 import datetime
 import ipaddress
+import json
 import logging
 import os
 import ssl
@@ -640,6 +641,13 @@ def transport_status(cert_path, key_path, hostname="", ca_dir=None, pq_cert="", 
     }
 
 
+def unused_certificates_text(unused: dict) -> str:
+    """One sentence for the card and `check-tls`: how many old server certificate folders (each with a private key) nothing uses."""
+    n = unused.get("count")
+    return ("%d folder%s under data/certs hold%s a private key that .env does not use. List them, and delete them only on "
+            "your say, with: %s" % (n, "" if n == 1 else "s", "s" if n == 1 else "", unused.get("command") or cert_manager.PRUNE_COMMAND))
+
+
 def format_status(f: dict) -> str:
     """The status as plain text for `server.py check-tls`."""
     p, a, ca, g, ssh = f["primary_certificate"], f["additional_chain"], f["certificate_authority"], f["key_exchange_groups"], f["outbound_ssh"]
@@ -664,6 +672,9 @@ def format_status(f: dict) -> str:
                                              if f.get("restart_pending") else "no"),
         "", "This release does not change:"]
     lines += ["  - " + t for t in f["not_post_quantum"]]
+    unused = f.get("unused_certificates") or {}
+    if unused.get("count"):
+        lines.insert(len(lines) - len(f["not_post_quantum"]) - 2, "  Old certificate folders     : %s" % unused_certificates_text(unused))
     if f.get("notes"):
         lines += ["", "Notes:"] + ["  - " + n for n in f["notes"]]
     return "\n".join(lines)
@@ -746,23 +757,31 @@ def issue_server_certificates(ca_dir, certs_dir, env_path, hostname, stream_host
         if make_pq:
             values.update({"SSL_PQ_CERT": moved(pq_c), "SSL_PQ_KEY": moved(pq_k)})
             out["additional"] = {"cert": values["SSL_PQ_CERT"], "key": values["SSL_PQ_KEY"], "key_type": "ML-DSA-65"}
+        # What this run replaced, kept inside the new folder (so it lives and goes with it, and a failed run leaves
+        # nothing behind): `server.py make-cert --prune` keeps that pair as the way back.
+        cert_manager._write_file(stage / cert_manager.PREVIOUS_RECORD,
+                                 json.dumps({k: v for k, v in dict(previous or {}).items() if isinstance(v, str)},
+                                            sort_keys=True).encode("utf-8"), 0o600)
         # the point of no return: move, then ONE .env write; nothing that can raise comes after it
-        os.rename(str(stage), str(final))
-        stage = None
-        def _env_bytes():
+        # The .env lock is held from the move to the write, so `make-cert --prune` (which takes the same lock) can never run
+        # between the two and see a folder .env does not name yet.
+        with cert_manager._env_lock(Path(os.path.realpath(env_path))):
+            os.rename(str(stage), str(final))
+            stage = None
+            def _env_bytes():
+                try:
+                    return Path(env_path).read_bytes()
+                except OSError:
+                    return None
+            env_before = _env_bytes()
             try:
-                return Path(env_path).read_bytes()
-            except OSError:
-                return None
-        env_before = _env_bytes()
-        try:
-            cert_manager.update_env_values(env_path, values)
-        except BaseException:
-            # The new folder goes only when .env is exactly as it was: a writer that changed .env and then raised
-            # must never leave .env naming a folder that was deleted.
-            if _env_bytes() == env_before:
-                shutil.rmtree(final, ignore_errors=True)
-            raise
+                cert_manager.update_env_values(env_path, values)
+            except BaseException:
+                # The new folder goes only when .env is exactly as it was: a writer that changed .env and then raised
+                # must never leave .env naming a folder that was deleted.
+                if _env_bytes() == env_before:
+                    shutil.rmtree(final, ignore_errors=True)
+                raise
     finally:
         if stage is not None:
             shutil.rmtree(stage, ignore_errors=True)

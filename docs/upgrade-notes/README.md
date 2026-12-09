@@ -6,6 +6,7 @@ One page per release, newest first. Each page says what changes when you upgrade
 
 | Release | Date | Title |
 |---|---|---|
+| [1.28.1](v1.28.1.md) | 2026-12-09 | restored uploads are private, checked MediaMTX tags and downloads, and old server certificates can be pruned |
 | [1.28.0](v1.28.0.md) | 2026-12-04 | post-quantum certificates, a private certificate authority and an honest transport status |
 | [1.27.0](v1.27.0.md) | 2026-12-04 | updates you can find, read and trust |
 | [1.26.3](v1.26.3.md) | 2026-11-28 | the server-side browser types any character |

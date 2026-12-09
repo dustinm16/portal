@@ -5,7 +5,6 @@ Usage: python server.py setup
 
 import getpass
 import os
-import re
 import secrets
 import shutil
 import socket
@@ -511,7 +510,7 @@ def _install_cryptography() -> bool:
     pip_cmd = str(venv_pip) if venv_pip.exists() else "pip3"
 
     result = subprocess.run(
-        [pip_cmd, "install", "cryptography", "-q"],
+        [pip_cmd, "install", "--disable-pip-version-check", "cryptography", "-q"],
         capture_output=True, text=True,
     )
     if result.returncode == 0:
@@ -520,7 +519,7 @@ def _install_cryptography() -> bool:
     else:
         # Try system pip
         result = subprocess.run(
-            [sys.executable, "-m", "pip", "install", "cryptography", "-q"],
+            [sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "cryptography", "-q"],
             capture_output=True, text=True,
         )
         if result.returncode == 0:
@@ -985,6 +984,11 @@ def _download_capped(request, dest, max_bytes: int):
                 raise mediamtx_integrity.IntegrityError(
                     f"the download was sent on to {newurl.split('/')[2][:60] if '//' in newurl else '?'}, "
                     f"which setup does not follow (only https to GitHub's own hosts)")
+            # urllib reads the whole body of a redirect answer (fp.read()) before it follows it, with no limit of
+            # its own: take what a redirect may carry here, so that read finds nothing left to wait for.
+            if len(fp.read(mediamtx_integrity.MAX_REDIRECT_BODY_BYTES + 1)) > mediamtx_integrity.MAX_REDIRECT_BODY_BYTES:
+                raise mediamtx_integrity.IntegrityError(
+                    f"a redirect answer is larger than the {mediamtx_integrity.MAX_REDIRECT_BODY_BYTES} bytes accepted")
             return super().redirect_request(req, fp, code, msg, headers, newurl)
 
     # No proxy setting from the environment, no cookies (urllib keeps none here), redirects checked.
@@ -1021,11 +1025,13 @@ def install_mediamtx(install_dir: str = "/usr/local/bin", version: str = None) -
     import tempfile
     import urllib.request
 
+    import mediamtx_integrity
+
     version = (version or MEDIAMTX_VERSION).strip()
-    if version[:1] in ("v", "V"):
-        version = version[1:]
-    if not re.match(r"^\d+\.\d+\.\d+$", version):
-        print(f"  ERROR: not a MediaMTX version: {version!r} (expected X.Y.Z)")
+    try:
+        version = mediamtx_integrity.tag_version(version)      # the one strict check, before any address is built
+    except mediamtx_integrity.IntegrityError as e:
+        print(f"  ERROR: not a MediaMTX version: {e}")
         return False
     url = (
         f"https://github.com/bluenviron/mediamtx/releases/download/"
@@ -1053,6 +1059,9 @@ def install_mediamtx(install_dir: str = "/usr/local/bin", version: str = None) -
                 print(f"  ERROR: no {mediamtx_integrity.CHECKSUM_ASSET} for v{version} (HTTP {e.code}); "
                       f"nothing was installed.")
                 print("  MediaMTX releases before v1.13.0 publish no checksum file; pick a newer version.")
+                return False
+            except mediamtx_integrity.IntegrityError as e:
+                print(f"  ERROR: {mediamtx_integrity.CHECKSUM_ASSET}: {e}; nothing was installed.")
                 return False
             try:
                 mediamtx_integrity.expected_digest(checksum_text, name)
@@ -1427,7 +1436,7 @@ def _setup_venv_and_deps() -> str:
         if install and requirements.exists():
             print("  Installing dependencies...")
             result = subprocess.run(
-                [venv_python, "-m", "pip", "install", "-r", str(requirements), "-q"],
+                [venv_python, "-m", "pip", "install", "--disable-pip-version-check", "-r", str(requirements), "-q"],
                 capture_output=True, text=True,
             )
             if result.returncode == 0:
@@ -1451,7 +1460,7 @@ def _setup_venv_and_deps() -> str:
             if requirements.exists():
                 print("  Installing dependencies...")
                 result = subprocess.run(
-                    [venv_python, "-m", "pip", "install", "-r", str(requirements), "-q"],
+                    [venv_python, "-m", "pip", "install", "--disable-pip-version-check", "-r", str(requirements), "-q"],
                     capture_output=True, text=True,
                 )
                 if result.returncode == 0:

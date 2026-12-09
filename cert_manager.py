@@ -19,6 +19,7 @@ import contextlib
 import datetime
 import fcntl
 import ipaddress
+import json
 import os
 import re
 import secrets
@@ -27,6 +28,7 @@ import ssl
 import stat
 import subprocess
 import tempfile
+import threading
 from functools import lru_cache
 from pathlib import Path
 
@@ -1277,14 +1279,29 @@ def update_env_values(env_path: str, values: dict) -> None:
         _write_env_atomically(env_file, new_text)
 
 
+_env_lock_held = threading.local()
+
+
 @contextlib.contextmanager
 def _env_lock(env_file: Path):
-    """An exclusive lock on a file next to .env (`.env.lock`, mode 0600): it holds across threads and processes."""
+    """An exclusive lock on a file next to .env (`.env.lock`, mode 0600): it holds across threads and processes.
+    Taking it again in the thread that already holds it (issue-server holds it from the move of the new folder to the
+    .env write, and the writer inside takes it too) does not wait for itself."""
     lock_path = env_file.with_name(env_file.name + ".lock")
+    held = getattr(_env_lock_held, "paths", None)
+    if held is None:
+        held = _env_lock_held.paths = set()
+    if str(lock_path) in held:
+        yield
+        return
     fd = os.open(str(lock_path), os.O_WRONLY | os.O_CREAT, 0o600)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
-        yield
+        held.add(str(lock_path))
+        try:
+            yield
+        finally:
+            held.discard(str(lock_path))
     finally:
         os.close(fd)             # closing releases the lock
 
@@ -1415,6 +1432,332 @@ PQ_LIMITS = (
     "member installs it; public certificate authorities do not issue ML-DSA certificates; clients and servers on "
     "OpenSSL 3.0-era libraries cannot use it; and it does nothing for key exchange."
 )
+
+
+# =============================================================================
+# Old server certificate folders (server.py make-cert --prune)
+# =============================================================================
+# Every "Use the portal's own certificate authority for this server" run (and every `make-cert` without --out) leaves a
+# folder with a private key under data/certs, and nothing removed them. This lists the ones nothing uses and, only on
+# an explicit yes, deletes them. It reads .env itself (never the running server's memory alone), keeps every folder any
+# .env value points into (through a relative path or a link too), keeps the pair the most recent issue-server run
+# named as `previous` (the way back), and never goes near certs/ (the older folder), data/ca or a link.
+
+PREVIOUS_RECORD = "previous.json"           # written inside every folder issue-server makes: what that run replaced
+_SERVER_FOLDER_RE = re.compile(r"^server-\d{8}-\d{6}-[0-9a-f]{4}$")
+_PRUNE_MAX_ENTRIES = 20                     # a pair folder holds a handful of files; more is not one of ours
+_PRUNE_CONFIRM_WORD = "delete"
+PRUNE_COMMAND = "venv/bin/python server.py make-cert --prune"
+
+
+def _path_forms(value, bases) -> set:
+    """Every absolute spelling of an .env value that could name a file: as written (a relative one against each of
+    `bases`), normalised, and with links resolved."""
+    out = set()
+    if not isinstance(value, str) or not value or "\x00" in value or len(value) > 4096:
+        return out
+    raws = {value, os.path.expanduser(value)}
+    for raw in list(raws):
+        cands = [raw] if os.path.isabs(raw) else [os.path.join(b, raw) for b in bases]
+        for c in cands:
+            try:
+                out.add(os.path.normpath(c))
+                out.add(os.path.realpath(c))
+            except (OSError, ValueError):
+                continue
+    return out
+
+
+def _inside(path: str, folder_forms) -> bool:
+    return any(path == f or path.startswith(f.rstrip(os.sep) + os.sep) for f in folder_forms)
+
+
+def _read_previous_record(folder: Path):
+    """The paths a folder's previous.json names, or None when it has none or it is unusable."""
+    p = folder / PREVIOUS_RECORD
+    try:
+        st = os.lstat(str(p))
+        if not stat.S_ISREG(st.st_mode) or st.st_size > CA_FILE_MAX_BYTES:
+            return None
+        data = json.loads(_read_capped(p, CA_FILE_MAX_BYTES).decode("utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    return [v for v in data.values() if isinstance(v, str)]
+
+
+def _pair_folder_facts(path: Path):
+    """What a candidate folder holds: None when it is not a certificate pair folder at all, else a dict with the
+    key types of its certificates, whether a private key is in it, its file names, its time and whether it is safe to
+    delete (only plain files, a handful of them)."""
+    try:
+        entries = sorted(os.scandir(str(path)), key=lambda e: e.name)
+    except OSError:
+        return None
+    files, plain, certs = [], True, []
+    newest_old = None
+    has_key = False
+    for e in entries:
+        files.append(e.name)
+        try:
+            st = e.stat(follow_symlinks=False)
+        except OSError:
+            plain = False
+            continue
+        if not stat.S_ISREG(st.st_mode):
+            plain = False
+            continue
+        newest_old = st.st_mtime if newest_old is None else min(newest_old, st.st_mtime)
+        if st.st_size > (1 << 20):
+            continue
+        try:
+            data = _read_capped(e.path)
+        except (OSError, ValueError):
+            continue
+        if b"PRIVATE KEY-----" in data:
+            has_key = True
+        for _label, block in _cert_blocks(data):
+            try:
+                certs.append(describe_public_key(cert=x509.load_pem_x509_certificate(block))["label"])
+            except Exception:
+                certs.append("unreadable certificate")
+    if not certs:
+        return None
+    if newest_old is None:
+        try:
+            newest_old = os.lstat(str(path)).st_mtime
+        except OSError:
+            newest_old = 0
+    created = datetime.datetime.fromtimestamp(newest_old, datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    return {"key_types": list(dict.fromkeys(certs)), "has_key": has_key, "files": files, "created": created,
+            "deletable": bool(plain and len(files) <= _PRUNE_MAX_ENTRIES)}
+
+
+def _config_named_and_protected():
+    """(what the running server was started with, the folders that are never touched, the generated MediaMTX
+    configuration files, which name their own certificate and key) from the portal's own settings."""
+    import glob
+    from config import Config
+    base = Path(__file__).parent
+    texts = sorted(glob.glob(str(Path(Config.DATA_CERTS_DIR).parent / "service_*.conf")))
+    return ([Config.SSL_CERT, Config.SSL_KEY, Config.SSL_PQ_CERT, Config.SSL_PQ_KEY], [Config.CA_DIR, str(base / "certs")], texts)
+
+
+def _prune_defaults(certs_dir, env_path, also_named, protect, also_text=None):
+    """Fill what the caller left out (None) from the portal's settings; an explicit empty list means none."""
+    if certs_dir is None:
+        from config import Config
+        certs_dir = Config.DATA_CERTS_DIR
+    if env_path is None:
+        env_path = str(Path(__file__).parent / ".env")
+    if also_named is None or protect is None or also_text is None:
+        named, prot, texts = _config_named_and_protected()
+        also_named = named if also_named is None else also_named
+        protect = prot if protect is None else protect
+        also_text = texts if also_text is None else also_text
+    return certs_dir, env_path, also_named, protect, also_text
+
+
+def _text_names_folder(text_files, forms) -> bool:
+    """True when one of the text files (a generated MediaMTX configuration, which names its certificate and key
+    files) holds a path into the folder, as written or with links resolved."""
+    needles = {f.rstrip(os.sep) + os.sep for f in forms}
+    for tf in text_files or ():
+        try:
+            data = _read_capped(tf).decode("utf-8", "replace")
+        except (OSError, ValueError):
+            continue
+        if any(n in data for n in needles):
+            return True
+    return False
+
+
+def _scan_unused(certs_dir, env_path, also_named, protect, also_text=()) -> dict:
+    """{"unused": [facts...], "way_back": [folder names kept as the way back]}. Raises CertError when .env cannot be read."""
+    certs_dir = Path(certs_dir)
+    env_file = Path(env_path)
+    try:
+        text = env_file.read_text(encoding="utf-8")
+        env = _env_read(text)
+    except (OSError, UnicodeError, ValueError) as e:
+        raise CertError("The .env file %s could not be read (%s): nothing is listed and nothing is deleted."
+                        % (env_file.name, type(e).__name__)) from None
+    bases = []
+    for b in (os.path.dirname(os.path.abspath(str(env_file))), os.getcwd(), str(Path(__file__).parent)):
+        if b not in bases:
+            bases.append(b)
+    named = set()
+    for v in list(env.values()) + list(also_named or ()):
+        named |= _path_forms(v, bases)
+    protected = set()
+    for p in protect or ():
+        if p:
+            protected |= _path_forms(str(p), bases)
+
+    try:
+        children = [e for e in os.scandir(str(certs_dir))]
+    except FileNotFoundError:
+        return {"unused": [], "way_back": [], "kept_no_record": None}
+    except OSError as e:
+        raise CertError("The certificate folder %s could not be read (%s)." % (certs_dir.name, type(e).__name__)) from None
+    folders = []
+    for e in children:
+        try:
+            if e.name.startswith(".") or e.name == "ca" or not e.is_dir(follow_symlinks=False):
+                continue            # a link, a file, a staging folder (.issue-*, .stage-*) or a CA folder: never touched
+        except OSError:
+            continue
+        folders.append(e)
+    folders.sort(key=lambda e: e.name)
+
+    # the way back: what the most recent issue-server run replaced (a legacy folder without the record: the one before it)
+    def _age(e):
+        # The run time is in the name (server-YYYYmmdd-HHMMSS-xxxx, UTC); the folder's own time only breaks a tie inside one
+        # second (it moves whenever a file is added to or removed from the folder, so it cannot order runs by itself).
+        try:
+            return (e.name[:len("server-20260101-000000")], e.stat(follow_symlinks=False).st_mtime_ns, e.name)
+        except OSError:
+            return (e.name[:len("server-20260101-000000")], 0, e.name)
+    server_folders = sorted((e for e in folders if _SERVER_FOLDER_RE.match(e.name)), key=_age)
+    keep_paths = set()
+    way_back = []
+    no_record = False
+    if server_folders:
+        newest = server_folders[-1]
+        rec = _read_previous_record(Path(newest.path))
+        if rec is not None:
+            for v in rec:
+                keep_paths |= _path_forms(v, bases)
+        else:
+            no_record = True        # made by 1.28.0: nothing says which pair came before it, and none is guessed
+    # The pair .env names now may not be the newest folder (a later run that was never installed, or an older pair put
+    # back): what its own record says it replaced is its way back too.
+    current_forms = set()
+    for key in ("SSL_CERT", "SSL_KEY", "SSL_PQ_CERT", "SSL_PQ_KEY"):
+        if env.get(key):
+            current_forms |= _path_forms(env[key], bases)
+    for e in folders:
+        forms = {os.path.normpath(e.path), os.path.realpath(e.path)}
+        if any(_inside(n, forms) for n in current_forms):
+            rec = _read_previous_record(Path(e.path))
+            for v in rec or ():
+                keep_paths |= _path_forms(v, bases)
+
+    unused = []
+    for e in folders:
+        forms = {os.path.normpath(e.path), os.path.realpath(e.path)}
+        if any(_inside(n, forms) for n in named) or _text_names_folder(also_text, forms):
+            continue                                            # .env, the running server or a generated configuration uses it
+        if any(_inside(n, forms) or _inside(f, {n}) for n in protected for f in forms):
+            continue                                            # certs/, data/ca, or a folder holding or inside one
+        if any(_inside(k, forms) for k in keep_paths):
+            if e.name not in way_back:
+                way_back.append(e.name)
+            continue
+        facts = _pair_folder_facts(Path(e.path))
+        if facts is None:
+            continue                                            # not a certificate pair folder: not ours
+        facts.update({"name": e.name, "path": e.path})
+        unused.append(facts)
+    kept_no_record = None
+    if no_record and unused:
+        # The newest folder nothing uses stays: it may be the pair that came before the newest run, and the folders of
+        # 1.28.0 hold no record of which one that was.
+        newest_unused = max(unused, key=lambda f: (f["created"], f["name"]))
+        unused.remove(newest_unused)
+        kept_no_record = newest_unused["name"]
+    return {"unused": unused, "way_back": way_back, "kept_no_record": kept_no_record}
+
+
+def list_unused_pairs(certs_dir=None, env_path=None, also_named=None, protect=None, also_text=None) -> list:
+    """Certificate pair folders under `certs_dir` (default Config.DATA_CERTS_DIR) that nothing uses: no value in .env
+    (SSL_CERT, SSL_KEY, SSL_PQ_CERT, SSL_PQ_KEY or any other), none of `also_named` and no text file in `also_text`
+    points into them, directly, through a relative path or through a link; and that are not the pair the most
+    recent issue-server run replaced (the way back). Folders that are links, start with a dot, are not certificate
+    pair folders, certs/, data/ca and anything holding or inside `protect` are never listed.
+
+    `also_named` defaults to what THIS process loaded from the settings. Inside the running server that is what
+    it was started with (the card passes it: a pair it still serves is kept); in the command line it is only the
+    .env of today, so with a restart pending the card can count one folder fewer than the command lists.
+    `also_text` defaults to the generated MediaMTX configurations (data/service_*.conf), which name their own
+    certificate and key; a MediaMTX service whose configuration was set but never started has none yet.
+
+    Returns [{"name", "path", "created", "key_types", "has_key", "files", "deletable"}], oldest name first. Raises
+    CertError when .env cannot be read: with no list there is nothing to delete."""
+    certs_dir, env_path, also_named, protect, also_text = _prune_defaults(certs_dir, env_path, also_named, protect, also_text)
+    return _scan_unused(certs_dir, env_path, also_named, protect, also_text)["unused"]
+
+
+def prune_unused_pairs(certs_dir=None, env_path=None, also_named=None, protect=None, also_text=None, only=None) -> dict:
+    """Delete what list_unused_pairs lists (only the deletable folders), under the .env lock and after a fresh read of
+    .env, so a pair installed a moment ago is never taken. Returns {"deleted": [names], "failed": [names]}."""
+    certs_dir, env_path, also_named, protect, also_text = _prune_defaults(certs_dir, env_path, also_named, protect, also_text)
+    deleted, failed = [], []
+    with _env_lock(Path(os.path.realpath(env_path))):
+        scan = _scan_unused(certs_dir, env_path, also_named, protect, also_text)
+        for f in scan["unused"]:
+            if not f["deletable"] or (only is not None and f["name"] not in only):
+                continue
+            try:
+                if not stat.S_ISDIR(os.lstat(f["path"]).st_mode):
+                    raise OSError("not a folder")
+                shutil.rmtree(f["path"])
+                deleted.append(f["name"])
+            except OSError:
+                failed.append(f["name"])
+    return {"deleted": deleted, "failed": failed}
+
+
+def cli_prune(certs_dir, env_path, assume_yes=False, ask=None, echo=print, also_named=None, protect=None, also_text=None) -> int:
+    """The body of `server.py make-cert --prune`. Lists, then deletes only with --yes (`assume_yes`) or after the word
+    delete is typed (`ask`, given at a terminal). Exit status: 0 nothing to do or done, 1 an error (an unreadable .env
+    included), 2 something was listed and not deleted."""
+    try:
+        certs_dir, env_path, also_named, protect, also_text = _prune_defaults(certs_dir, env_path, also_named, protect, also_text)
+        scan = _scan_unused(certs_dir, env_path, also_named, protect, also_text)
+    except CertError as e:
+        echo("make-cert --prune: %s" % e)
+        return 1
+    unused = scan["unused"]
+    for name in scan["way_back"]:
+        echo("Kept as the way back to the pair the last issue-server run replaced: %s" % name)
+    if scan.get("kept_no_record"):
+        echo("Kept: %s (no record of which pair came before the newest run: the folders of 1.28.0 hold none, so the newest "
+             "folder nothing uses stays)" % scan["kept_no_record"])
+    if not unused:
+        echo("No unused certificate folders under %s." % certs_dir)
+        return 0
+    echo("Certificate folders under %s that .env does not use (each holds a private key: %d):" % (certs_dir, len(unused)))
+    for f in unused:
+        echo("  %s  created %s  %s%s%s" % (f["name"], f["created"], ", ".join(f["key_types"]),
+                                           "  (private key)" if f["has_key"] else "",
+                                           "" if f["deletable"] else "  (unexpected content: left alone)"))
+    echo("This command reads .env and the generated MediaMTX configurations. It does not ask the running portal: if the "
+         "certificate was changed since the portal was last restarted, restart it first, or the list can include the pair "
+         "it is still serving.")
+    todo = [f for f in unused if f["deletable"]]
+    if not todo:
+        echo("Nothing can be deleted by this command.")
+        return 2
+    if not assume_yes:
+        answer = ask("Type '%s' to delete the %d folder(s) above: " % (_PRUNE_CONFIRM_WORD, len(todo))) if ask else None
+        if answer is None or answer.strip().lower() != _PRUNE_CONFIRM_WORD:
+            echo("Nothing was deleted. Run again with --yes (or type '%s' at a terminal) to delete them." % _PRUNE_CONFIRM_WORD)
+            return 2
+    try:
+        res = prune_unused_pairs(certs_dir, env_path, also_named, protect, also_text, only={f["name"] for f in todo})
+    except CertError as e:
+        echo("make-cert --prune: %s" % e)
+        return 1
+    except OSError as e:
+        echo("make-cert --prune: could not delete: %s" % type(e).__name__)
+        return 1
+    for name in res["deleted"]:
+        echo("Deleted %s" % name)
+    for name in res["failed"]:
+        echo("Could not delete %s" % name)
+    return 1 if res["failed"] else 0
 
 
 def cli_make_cert(

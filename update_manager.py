@@ -109,9 +109,6 @@ def _parse_version(v: str):
 # Strict allowlist for pip package names (PEP 508)
 _PKG_NAME_RE = re.compile(r'^[A-Za-z0-9]([A-Za-z0-9._\-]*[A-Za-z0-9])?$')
 
-# Strict allowlist for mediamtx version (digits only)
-_MEDIAMTX_VERSION_RE = re.compile(r'^\d+\.\d+\.\d+$')
-
 # Callback registered by server.py to restart portal-managed mediamtx services.
 # Signature: async () -> None
 _restart_mediamtx_fn: Optional[object] = None
@@ -723,7 +720,10 @@ async def _check_mediamtx_updates() -> dict:
             data = await _github_get_json(
                 session, f"{GITHUB_API}/repos/{GITHUB_MEDIAMTX_REPO}/releases/latest", MAX_LATEST_BYTES)
             latest_tag = data.get("tag_name", "unknown")
-            latest = latest_tag.lstrip("v")
+            try:
+                latest = mediamtx_integrity.tag_version(latest_tag)
+            except mediamtx_integrity.IntegrityError as e:
+                return {"current": current, "latest": "unknown", "update_available": False, "error": str(e)}
             raw_url = data.get("html_url", "")
             return {
                 "current": current,
@@ -1512,7 +1512,7 @@ async def _apply_portal_update(job: dict, version: Optional[str]) -> None:
 
     _log(job, "Installing Python dependencies...")
     rc, out, err = await _run_cmd(
-        [sys.executable, "-m", "pip", "install", "-r", str(PORTAL_DIR / "requirements.txt")],
+        [sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "-r", str(PORTAL_DIR / "requirements.txt")],
         timeout=300,
     )
     if rc != 0:
@@ -1563,7 +1563,7 @@ async def _apply_pip_update(job: dict, packages: Optional[str]) -> None:
         pkg_list = [p["name"] for p in outdated]
         _log(job, f"Upgrading {len(pkg_list)} outdated package(s): {', '.join(pkg_list)}")
 
-    args = [sys.executable, "-m", "pip", "install", "--upgrade", "--"] + pkg_list
+    args = [sys.executable, "-m", "pip", "install", "--upgrade", "--disable-pip-version-check", "--"] + pkg_list
     rc, out, err = await _run_cmd(args, timeout=300)
     if rc != 0:
         raise RuntimeError(f"pip upgrade failed: {err.strip()}")
@@ -1575,7 +1575,7 @@ async def _apply_pip_update(job: dict, packages: Optional[str]) -> None:
     # Regenerate requirements.txt from current installed state
     _log(job, "Regenerating requirements.txt...")
     rc, freeze_out, freeze_err = await _run_cmd(
-        [sys.executable, "-m", "pip", "freeze"],
+        [sys.executable, "-m", "pip", "freeze", "--disable-pip-version-check"],
         timeout=30,
     )
     if rc == 0 and freeze_out.strip():
@@ -1674,6 +1674,12 @@ async def _apply_mediamtx_update(job: dict, version: Optional[str]) -> None:
         version = check.get("latest", "")
         if not version:
             raise RuntimeError("Could not determine latest MediaMTX version")
+        try:
+            # The tag came from GitHub's API: it is checked here, before any address is built from it.
+            version = mediamtx_integrity.tag_version(check.get("latest_tag") or version)
+        except mediamtx_integrity.IntegrityError as e:
+            _log(job, f"REFUSED: {e}. The installed MediaMTX binary was not changed.")
+            raise RuntimeError(f"MediaMTX was not installed: {e}") from e
 
     _log(job, f"Installing MediaMTX v{version}...")
     name = mediamtx_integrity.archive_name(version)
@@ -1813,10 +1819,10 @@ async def start_apply(component: str, version: Optional[str] = None) -> str:
             if version not in _BRANCH_ALLOWLIST and not _VERSION_RE.match(version):
                 raise ValueError(f"Invalid portal version: {version!r} (must be semver tag or branch)")
         elif component == "mediamtx":
-            v = version.lstrip("v")
-            if not _MEDIAMTX_VERSION_RE.match(v):
-                raise ValueError(f"Invalid mediamtx version: {version!r} (must be X.Y.Z)")
-            version = v  # strip leading 'v' for URL construction
+            try:
+                version = mediamtx_integrity.tag_version(version)    # strip leading 'v' for URL construction
+            except mediamtx_integrity.IntegrityError:
+                raise ValueError(f"Invalid mediamtx version: {version[:40]!r} (must be X.Y.Z)") from None
         elif component == "pip":
             # version field is reused as comma-separated package list for pip
             for pkg in version.split(","):
@@ -2110,7 +2116,7 @@ async def _apply_rollback(job: dict, snap_id: str) -> None:
 
     _log(job, "Reinstalling Python dependencies...")
     rc, out, err = await _run_cmd(
-        [sys.executable, "-m", "pip", "install", "-r", str(PORTAL_DIR / "requirements.txt")],
+        [sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "-r", str(PORTAL_DIR / "requirements.txt")],
         timeout=300,
     )
     if rc != 0:

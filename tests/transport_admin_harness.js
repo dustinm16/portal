@@ -28,6 +28,7 @@ const FACTS = {
     outbound_ssh: { offered_first: ['mlkem768x25519-sha256'], far_end_decides: true },
     media: { note: 'MediaMTX uses its own classical certificate and its own TLS library' },
     not_post_quantum: ['Chat messages at rest are encrypted with AES-128 (Fernet)'], notes: ['a note'], restart_pending: true,
+    unused_certificates: { count: 3, command: 'venv/bin/python server.py make-cert --prune' },
     mldsa_loadable: false, can_issue: true, root_trust_warning: 'TRUST WARNING TEXT with `data/ca/ca.key` inside'
 };
 (async () => {

@@ -2294,21 +2294,21 @@ check("1.28.0: the notes file exists, is titled 'Upgrade notes for 1.28.0' and h
       and _heads1280[:2] == ["In one minute", "Breaking changes"], str(_heads1280))
 _static1280 = dict(re.findall(r"`([a-z-]+\.js)` v(\d+)", _n1280.split("**Static files in this release.**")[-1].split("\n")[0]))
 _html1280 = {p.name: p.read_text(encoding="utf-8") for p in (ROOT / "static").glob("*.html")}
-check("1.28.0: the static file versions the notes name are the ones loaded (transport-admin.js by admin.html, ca-page.js by ca.html)",
+check("1.28.0: the static file versions the notes name are the ones loaded (transport-admin.js by admin.html, at that version or a later one: 1.28.1 changed it; ca-page.js by ca.html)",
       set(_static1280) == {"transport-admin.js", "ca-page.js"}
-      and f"/static/js/transport-admin.js?v={_static1280['transport-admin.js']}" in _html1280["admin.html"]
+      and int(re.search(r"/static/js/transport-admin\.js\?v=(\d+)", _html1280["admin.html"]).group(1)) >= int(_static1280["transport-admin.js"])
       and f"/static/js/ca-page.js?v={_static1280['ca-page.js']}" in _html1280["ca.html"], str(_static1280))
 _ver1280 = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
 _chg1280 = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
 _top1280 = re.search(r"^## \[(\d+\.\d+\.\d+)\][^\n]*- (\d{4}-\d\d-\d\d)$", _chg1280, re.M)
 _idx1280 = (ROOT / "docs" / "upgrade-notes" / "README.md").read_text(encoding="utf-8")
 _entry1280 = _chg1280.split("## [1.28.0]")[1].split("## [1.27.0]")[0] if "## [1.28.0]" in _chg1280 else ""
-check("1.28.0: VERSION, the top CHANGELOG entry, the notes file and the index agree (1.28.0, 2026-12-04, Breaking changes and both links)",
-      _ver1280 == "1.28.0" and _top1280 is not None and _top1280.group(1) == "1.28.0" and _top1280.group(2) == "2026-12-04"
+check("1.28.0: the CHANGELOG entry, the notes file and the index agree (2026-12-04, Breaking changes and both links); VERSION has moved on with later releases",
+      re.search(r"^## \[1\.28\.0\][^\n]*- 2026-12-04$", _chg1280, re.M) is not None
       and "| [1.28.0](v1.28.0.md) | 2026-12-04 | post-quantum certificates, a private certificate authority and an honest transport status |" in _idx1280
       and "(docs/upgrade-notes/v1.28.0.md)" in _entry1280 and "releases/tag/v1.28.0" in _entry1280 and "Breaking changes:" in _entry1280
       and "**v1.28.0 - post-quantum certificates, a private certificate authority and an honest transport status**" in _entry1280, f"{_ver1280} {_top1280}")
-check("1.28.0: the README lists the 1.28.0 notes first among the five newest, and describes transport security, the certificate files and rollback",
+check("1.28.0: the README lists the 1.28.0 notes (then 1.27.0) among the five newest, and describes transport security, the certificate files and rollback",
       "- [Upgrade notes for 1.28.0](docs/upgrade-notes/v1.28.0.md)\n- [Upgrade notes for 1.27.0]" in _readme_now
       and "**Transport security (1.28.0)**" in _readme_now and "### Certificates and Transport Security" in _readme_now
       and "**Certificates and rollback (1.28.0).**" in _readme_now and "data/ca/" in _readme_now and "`server.py check-tls`" in _readme_now)
@@ -2328,6 +2328,64 @@ check("1.28.0: what the notes say about the code is what the code has (the lock 
       and __import__("cert_manager").CA_FILE_MAX_BYTES == 64 * 1024 and "at most 64 KiB" in _n1280
       and "the typed word `replace`" in _n1280 and "certificate.server_issued" in _n1280
       and {"certificate.ca_created", "certificate.server_issued"} <= set(__import__("server").SUPERADMIN_ONLY_AUDIT_ACTIONS))
+
+# ---- 1.28.1: a small hardening release (docs/upgrade-notes/v1.28.1.md) ----
+_n1281_path = ROOT / "docs" / "upgrade-notes" / "v1.28.1.md"
+_n1281 = _n1281_path.read_text(encoding="utf-8") if _n1281_path.is_file() else ""
+_heads1281 = re.findall(r"^## (.+)$", _n1281, re.M)
+check("1.28.1: the notes file exists, is titled 'Upgrade notes for 1.28.1' and has In one minute, Breaking changes, Security, What to do and Going back to 1.28.0, in the order an operator reads them",
+      _n1281.startswith("# Upgrade notes for 1.28.1\n")
+      and all(h in _heads1281 for h in ("In one minute", "Breaking changes", "Security", "What to do", "Going back to 1.28.0"))
+      and _heads1281[:2] == ["In one minute", "Breaking changes"] and _heads1281[-1] == "Going back to 1.28.0", str(_heads1281))
+_ver1281 = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
+_chg1281 = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+_top1281 = re.search(r"^## \[(\d+\.\d+\.\d+)\][^\n]*- (\d{4}-\d\d-\d\d)$", _chg1281, re.M)
+_idx1281 = (ROOT / "docs" / "upgrade-notes" / "README.md").read_text(encoding="utf-8")
+_entry1281 = _chg1281.split("## [1.28.1]")[1].split("## [1.28.0]")[0] if "## [1.28.1]" in _chg1281 else ""
+_title1281 = "restored uploads are private, checked MediaMTX tags and downloads, and old server certificates can be pruned"
+check("1.28.1: VERSION, the top CHANGELOG entry, the notes file and the index agree (1.28.1, 2026-12-09, Breaking changes and both links)",
+      _ver1281 == "1.28.1" and _top1281 is not None and _top1281.group(1) == "1.28.1" and _top1281.group(2) == "2026-12-09"
+      and f"| [1.28.1](v1.28.1.md) | 2026-12-09 | {_title1281} |" in _idx1281
+      and _idx1281.index("[1.28.1](v1.28.1.md)") < _idx1281.index("[1.28.0](v1.28.0.md)")
+      and "(docs/upgrade-notes/v1.28.1.md)" in _entry1281 and "releases/tag/v1.28.1" in _entry1281 and "Breaking changes:" in _entry1281
+      and f"**v1.28.1 - {_title1281}**" in _entry1281, f"{_ver1281} {_top1281}")
+check("1.28.1: the README lists the 1.28.1 notes first among the five newest",
+      "- [Upgrade notes for 1.28.1](docs/upgrade-notes/v1.28.1.md)\n- [Upgrade notes for 1.28.0](docs/upgrade-notes/v1.28.0.md)" in _readme_now)
+_sec1281 = _n1281.split("## Security")[1].split("\n## ")[0] if "## Security" in _n1281 else ""
+_brk1281 = _n1281.split("## Breaking changes")[1].split("\n## ")[0] if "## Breaking changes" in _n1281 else ""
+check("1.28.1: Breaking changes names the restored upload modes, and does not say 'none' for them; Security names the six items",
+      "0700" in _brk1281 and "0600" in _brk1281 and "0755" in _brk1281 and "None locks a member or an administrator of the portal out" in _brk1281
+      and all(w in _sec1281 for w in ("Restored member uploads", "redirect answer", "release tag", "migration_error_text", "pip", "certificate folders")), _sec1281[:100])
+check("1.28.1: the static file version the notes name is the one admin.html loads, the notes name the command and the exit codes",
+      "`static/js/transport-admin.js` is now `?v=2`" in _n1281 and "/static/js/transport-admin.js?v=2" in (ROOT / "static" / "admin.html").read_text(encoding="utf-8")
+      and "make-cert --prune" in _n1281 and "exits 2" in _n1281 and "(exit 1)" in _n1281)
+check("1.28.1: what the notes say about the code is what the code has (the limits, the tag rule, the record file, the typed word)",
+      __import__("mediamtx_integrity").MAX_REDIRECT_BODY_BYTES == 64 << 10 and __import__("mediamtx_integrity").MAX_ARCHIVE_BYTES == 150 << 20
+      and __import__("mediamtx_integrity").MAX_CHECKSUM_BYTES == 64 << 10
+      and "^v?[0-9]+\\.[0-9]+\\.[0-9]+$" in _n1281 and __import__("cert_manager").PREVIOUS_RECORD in _n1281
+      and "type `delete`" in _n1281 and __import__("cert_manager")._PRUNE_CONFIRM_WORD == "delete"
+      and __import__("cert_manager").PRUNE_COMMAND in _n1281 and "--disable-pip-version-check" in _n1281)
+check("1.28.1: the notes and the README name the live uploads change as the code has it (modes, marker, cap, the settings key, the opt-out that does not exist)",
+      "0700" in _n1281 and "`uploads_private_pass_done`" in _n1281 and __import__("upload_modes").MARKER_SETTING == "uploads_private_pass_done"
+      and "500000" in _n1281 and __import__("upload_modes").DEFAULT_CAP == 500000 and "Live upload modes" in _brk1281
+      and "there is no setting to switch that off" in _brk1281 and "Kept: <folder> (no record of which pair came before the newest run" in _n1281
+      and "`uploads_private_pass_done`" in _readme_now and "Member uploads are private files" in _readme_now
+      and "live member uploads" in _entry1281.lower())
+check("1.28.1: the notes have a Fixed section for the emote routes that says since when, and the changelog says it too",
+      "## Fixed" in _n1281 and "`db.get_user`" in _n1281 and "release 1.1.0" in _n1281 and "custom emote" in _entry1281 and "since emotes were added in 1.1.0" in _entry1281
+      and "db.get_user(" not in (ROOT / "server.py").read_text(encoding="utf-8"))
+check("1.28.1: the README says what pip no longer asks, and names the prune command in the certificate file paragraph",
+      "no request of its own to look for a newer pip" in _readme_now and "`server.py make-cert --prune [--yes]`" in _readme_now)
+check("1.28.1: the notes and the changelog do not claim that no log can carry a database cell, and say the log lines elsewhere in the server are unchanged",
+      "no log line or retention report carries" not in _n1281 and "cannot reach a log" not in _entry1281
+      and "Log lines written elsewhere in the server" in _n1281 and "Log lines written elsewhere in the server are unchanged" in _entry1281
+      and "  " not in _n1281.split("\n")[2] and "`migration_error_text`" in _n1281)
+check("1.28.1: the notes name a stream key answer of 403 next to the 401, the linked uploads folder and files with more than one name, the emote category rule and the prune record rule",
+      "a request that offers only a stream key gets `403`" in _n1281 and "the whole pass is skipped with one warning" in _n1281
+      and "more than one name left as they are" in _n1281 and "1 to 32 letters, digits, spaces, underscores or dashes" in _brk1281
+      and "`previous.json` of each folder that `.env` names today" in _n1281)
+check("1.28.1: the notes carry no emoji and no 'quantum-safe' wording", not re.search("[\U0001F000-\U0001FFFF\u2600-\u27BF]", _n1281)
+      and not re.search(r"quantum[- ](safe|proof|resistant)", _n1281, re.I))
 
 if failures:
     print(f"\ntest_readme_notes: {len(failures)} FAILED: " + "; ".join(failures))

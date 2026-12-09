@@ -37,8 +37,11 @@ check("rows: the additional chain row says skipped and why; the restart row appe
 check("rows: main certificate, CA, outbound SSH (the far end decides) and media are shown",
       rows.get("Main certificate", "").startswith("ECDSA P-256, issued by:") and rows.get("Private certificate authority") == "present, SHA-256 AA:BB"
       and rows.get("Outbound SSH") == "offers first: mlkem768x25519-sha256. The far end decides." and "own classical certificate" in rows.get("Live video (MediaMTX)", ""))
+check("rows: old server certificate folders show the count and the command, and no delete button exists",
+      "3 folders" in rows.get("Old server certificate folders", "") and "make-cert --prune" in rows.get("Old server certificate folders", "")
+      and "nothing is deleted without --yes" in rows.get("Old server certificate folders", "") and "'DELETE'" not in js and '"DELETE"' not in js and "Delete" not in js)
 check("the card is rebuilt on every render, not stacked, and text from the server goes in as text (no innerHTML anywhere)",
-      got.get("renderedRows") == 9 and got.get("renderedHtml") is False and "<img src=x onerror=1>" in got.get("renderedText", ""))
+      got.get("renderedRows") == 10 and got.get("renderedHtml") is False and "<img src=x onerror=1>" in got.get("renderedText", ""))
 check("the card lists what this release does not change", "AES-128 (Fernet)" in got.get("renderedText", "") and "This release does not change" in got.get("renderedText", ""))
 txt = got.get("issueText", "")
 for needle in ("This replaces the server's certificate.", "If visitors reach this server directly, their browsers will warn until they install the portal's root",
@@ -78,7 +81,7 @@ check("after a refusal the button and the box come back; after a success the but
 check("a wrong word or none sends nothing and leaves the button usable", ww.get("calls") == 0 and ww.get("buttonBack") is True, str(ww))
 check("the script has no innerHTML, eval or inline handlers and never says quantum-safe/proof/resistant",
       "innerHTML" not in js and "eval(" not in js and "onclick=" not in js and not re.search(r"quantum[- ](safe|proof|resistant)", js, re.I))
-check("admin.html loads transport-admin.js at version 1 and calls loadTransport with the other settings", re.search(r'src="/static/js/transport-admin\.js\?v=1"', admin_html) is not None
+check("admin.html loads transport-admin.js at version 2 and calls loadTransport with the other settings", re.search(r'src="/static/js/transport-admin\.js\?v=2"', admin_html) is not None
       and "loadTransport()" in admin_html)
 card = admin_html[admin_html.index("<!-- Transport Security Card"):admin_html.index("<!-- Server Settings Card -->")]
 cert_card = admin_html.index("<!-- Certificate Management Card -->")

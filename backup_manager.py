@@ -1251,7 +1251,7 @@ class _UploadsRestore:
             try:
                 for i, seg in enumerate(segs[:-1]):
                     try:
-                        os.mkdir(seg, 0o755, dir_fd=dfd)
+                        os.mkdir(seg, 0o700, dir_fd=dfd)   # private from creation (members' chat and DM files)
                     except FileExistsError:
                         pass
                     # The first folder may be a link the administrator placed in the target (an uploads
@@ -1264,7 +1264,7 @@ class _UploadsRestore:
                 return
             leaf = segs[-1]
             tmpname = ".restore-" + secrets.token_hex(6)
-            tfd = os.open(tmpname, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=dfd)
+            tfd = os.open(tmpname, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=dfd)
             h = hashlib.sha256()
             with os.fdopen(tfd, "wb") as out:
                 src = tar.extractfile(member)
@@ -1322,6 +1322,15 @@ class _UploadsRestore:
                 "refused": self.refused, "refused_names": list(self.refused_names)}
 
 
+def _require_private_dest(path: Path) -> None:
+    """Refuse a restore folder that group or other can write to, and say what to do about it. The folder is
+    the operator's: it is never changed here (what a restore creates inside it is private from creation)."""
+    try:
+        um._require_safe_dest_dir(path)
+    except RuntimeError as e:
+        raise BackupError(f"{e} Run chmod go-w on it, or restore into a folder only you can write to.") from None
+
+
 def _check_target(into: str) -> tuple:
     """Return (path, created) for a target that is empty or does not exist yet."""
     p = Path(into).expanduser().absolute()
@@ -1337,10 +1346,7 @@ def _check_target(into: str) -> tuple:
             raise BackupError(f"{target} is not a plain directory")
         if os.listdir(target):
             raise BackupError(f"{target} is not empty: restore only unpacks into an empty directory")
-        try:
-            um._require_safe_dest_dir(target)
-        except RuntimeError as e:
-            raise BackupError(str(e)) from None
+        _require_private_dest(target)
         return target, False
     if not target.parent.is_dir():
         raise BackupError(f"Parent directory does not exist: {target.parent}")
@@ -1407,10 +1413,7 @@ def _check_uploads_target(into: str) -> Path:
         st = os.lstat(target)
         if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
             raise BackupError(f"{target} is not a plain directory")
-        try:
-            um._require_safe_dest_dir(target)
-        except RuntimeError as e:
-            raise BackupError(str(e)) from None
+        _require_private_dest(target)
     elif not target.parent.is_dir():
         raise BackupError(f"Parent directory does not exist: {target.parent}")
     _require_own_target(target)
@@ -1425,10 +1428,7 @@ def _require_own_target(target: Path) -> None:
         owner_path = target
     else:
         owner_path = target.parent
-        try:
-            um._require_safe_dest_dir(owner_path)
-        except RuntimeError as e:
-            raise BackupError(str(e)) from None
+        _require_private_dest(owner_path)
     if os.lstat(owner_path).st_uid != os.geteuid():
         raise BackupError(f"Refusing to restore into {target}: {owner_path} belongs to another account")
 
@@ -1458,7 +1458,7 @@ def restore_uploads(archive: str, into: str, overwrite: bool = False) -> dict:
     except RuntimeError as e:
         raise BackupError(f"Cannot restore uploads into {target}: {e}") from None
     if not os.path.lexists(target):
-        os.mkdir(target, 0o755)
+        os.mkdir(target, 0o700)     # a folder this restore creates is private from creation
     with tarfile.open(src, "r:gz") as tar:
         _load_manifest(tar)
         _walk_members(tar, manifest, None, handler, only_uploads=True)
@@ -1580,7 +1580,11 @@ def restore_archive(archive: str, into: str, uploads: bool = False, overwrite: b
         # The database is restored and checked. The uploads follow (a failure here leaves the database in place).
         updir = target / "static" / "uploads"
         try:
-            os.makedirs(updir, 0o755, exist_ok=True)
+            for part in (updir.parent, updir):      # makedirs would give the middle folder the default mode
+                try:
+                    os.mkdir(part, 0o700)
+                except FileExistsError:
+                    pass
             with tarfile.open(src, "r:gz") as tar:
                 _load_manifest(tar)
                 _walk_members(tar, manifest, None, handler, only_uploads=True)
