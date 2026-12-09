@@ -4,6 +4,20 @@ All notable changes to Open Relay Portal are listed here, newest first, in the s
 
 ## Unreleased
 
+## [1.28.3](https://github.com/dustinm16/portal/releases/tag/v1.28.3) - 2026-12-09
+
+**v1.28.3 - the server-side browser starts on systemd 256 and later (Debian 13), and typed text keeps characters that are on no key**
+
+- On systemd 256 and later (Debian 13 has 257) the server-side Web Browser could not start: its preflight refused because the session saw a large private `/tmp` instead of the 32 MiB capped one. There `DynamicUser=yes` implies `PrivateTmp=disconnected`, a tmpfs that covers the unit's bind of the capped folder onto `/tmp` and `/var/tmp`. The unit now names `PrivateTmp=yes`. On systemd 252 (Debian 12) nothing changes. The feature failed closed: no session ran with an uncapped `/tmp`; the preflight check is unchanged.
+- Text typed into the server-side browser that contains characters on no key of the layout (for example CJK or Arabic) could lose some of them on a faster host (measured on Debian 13: 17 of 24 characters arrived). The wait after a key is remapped is now 50 ms instead of 10 ms (`TYPE_MAP_WAIT_S`); cost: 50 ms per such character.
+- Measured: the end-to-end run with a real Chromium session on Debian 13 (systemd 257, kernel 6.12) passes all 47 steps with this release.
+- Who is affected: installs with the server-side browser switched on (it is off by default); the start failure only on systemd 256 or later. Nothing to do: sessions started after the restart use the new unit.
+- Security: no vulnerability is fixed; the refusal was the sandbox check working as designed.
+
+Breaking changes: None. The session unit has one more property, `PrivateTmp=yes`, for anyone who compares unit properties.
+
+[Upgrade notes](docs/upgrade-notes/v1.28.3.md) | [GitHub release](https://github.com/dustinm16/portal/releases/tag/v1.28.3)
+
 ## [1.28.2](https://github.com/dustinm16/portal/releases/tag/v1.28.2) - 2026-12-09
 
 **v1.28.2 - the portal and its tests behave the same on Debian 13 as on Debian 12**

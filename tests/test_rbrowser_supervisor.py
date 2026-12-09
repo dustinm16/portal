@@ -1647,7 +1647,8 @@ check("age rule: the same for 8 keys after a burst of characters they hold", b[3
 f, ty = mk_typer(8, index=IX, shift=50)
 ty.type([0x01004E00 + i for i in range(40)])
 bs = [e for e in f.log if e[0] == "bind"]
-check("age rule: a stream of all different characters on 8 keys costs about TYPE_MAP_WAIT_S per character (under 12 ms), not the settle time per character", f.t <= 40 * 0.012, f"{f.t}")
+check("age rule: a stream of all different characters on 8 keys costs about TYPE_MAP_WAIT_S per character (under 2 ms more), not the settle time per character", f.t <= 40 * (S.TYPE_MAP_WAIT_S + 0.002), f"{f.t}")
+check("the wait after a rebinding is 50 ms: 10 ms lost every character that is on no key under Chromium 156 on Debian 13 (measured, 3 runs of 3)", S.TYPE_MAP_WAIT_S == 0.050)
 
 def seq_before_down(f, kc, nth=0):
     """The events right before the nth key-down of `kc`, back to the last event that is not a key-up (a sync, a query, a binding, another key-down)."""

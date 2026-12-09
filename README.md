@@ -142,7 +142,7 @@ That is the same text the page shows under **About this browser**. In plain term
 - **The picture** travels over the portal's own WebSocket (`/ws/rbrowser/{id}`), which accepts the browser sign-in only (no API key, no bearer token), through Cloudflare when you use it, like every other page.
 - **Not anonymity, and not end-to-end encryption.** The portal and its operator see everything the member sees. The member's own address is hidden from the sites visited, not from the portal.
 
-**What it needs.** Linux with systemd 249 or newer and cgroup v2, the portal running as root (it starts the units), Chromium from the distribution (a snap does not work), `xvfb`, `x11vnc`, `xauth`, `x11-xserver-utils` (for `xrandr`), `xsel` and `python3`, a kernel that lets the portal load a small BPF filter, and unprivileged user namespaces (Chromium's own sandbox needs them; `--no-sandbox` is never used). `iptables` and `ip6tables` are optional and give only the upload limit. The admin card lists what is missing and prints the `apt-get` line; the setup wizard offers the install (step 10, default No).
+**What it needs.** Linux with systemd 249 or newer and cgroup v2 (tested on Debian 12 with systemd 252 and, since 1.28.3, on Debian 13 with systemd 257), the portal running as root (it starts the units), Chromium from the distribution (a snap does not work), `xvfb`, `x11vnc`, `xauth`, `x11-xserver-utils` (for `xrandr`), `xsel` and `python3`, a kernel that lets the portal load a small BPF filter, and unprivileged user namespaces (Chromium's own sandbox needs them; `--no-sandbox` is never used). `iptables` and `ip6tables` are optional and give only the upload limit. The admin card lists what is missing and prints the `apt-get` line; the setup wizard offers the install (step 10, default No).
 
 **How to switch it on** (Admin > Settings, the card **Web Browser on the server**; every administrator can read it, only a superadmin signed in with the password can save):
 1. Install the packages: the setup wizard offers it as an optional step (default No; re-running the wizard on an existing install rewrites the configuration from your answers, with a backup, so there run the `apt-get install -y --no-install-recommends ...` line the admin card shows instead). Nothing is installed without you.
@@ -576,7 +576,7 @@ sudo venv/bin/python server.py serve
 - Python 3.11+. Tested on Debian 12 (Python 3.11, OpenSSL 3.0) and Debian 13 (Python 3.13, OpenSSL 3.5): the full test suite and a staged smoke run pass on both
 - Linux (systemd for service management features)
 - Port 443 (HTTPS) — requires root, or use a higher port in `.env`
-- Optional Web Browser (server-side): the portal running as root on Linux with systemd 249+ and cgroup v2, plus the packages `chromium`, `xvfb`, `x11vnc`, `xauth`, `x11-xserver-utils` and `xsel` (the setup wizard offers them, default No); see [Web Browser (server-side)](#web-browser-server-side)
+- Optional Web Browser (server-side): the portal running as root on Linux with systemd 249+ and cgroup v2 (tested on Debian 12 with systemd 252 and, since 1.28.3, Debian 13 with systemd 257), plus the packages `chromium`, `xvfb`, `x11vnc`, `xauth`, `x11-xserver-utils` and `xsel` (the setup wizard offers them, default No); see [Web Browser (server-side)](#web-browser-server-side)
 
 ## Architecture
 
@@ -677,11 +677,11 @@ The upgrade notes below explain each release in detail, including how to go back
 
 Every release has its own page that says what changes and what to do before and after the upgrade (and, from 1.14.0 on, how to go back). The index lists all of them, newest first: [docs/upgrade-notes/](docs/upgrade-notes/README.md). The five newest:
 
+- [Upgrade notes for 1.28.3](docs/upgrade-notes/v1.28.3.md)
 - [Upgrade notes for 1.28.2](docs/upgrade-notes/v1.28.2.md)
 - [Upgrade notes for 1.28.1](docs/upgrade-notes/v1.28.1.md)
 - [Upgrade notes for 1.28.0](docs/upgrade-notes/v1.28.0.md)
 - [Upgrade notes for 1.27.0](docs/upgrade-notes/v1.27.0.md)
-- [Upgrade notes for 1.26.3](docs/upgrade-notes/v1.26.3.md)
 
 If you skip several versions, read every page between your version and the target, oldest first. The list of changes per release is in [CHANGELOG.md](CHANGELOG.md).
 

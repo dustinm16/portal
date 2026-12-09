@@ -105,6 +105,7 @@ PINNED = [
     "TemporaryFileSystem=/dev/shm:rw,nosuid,nodev,size=64m,mode=1777",
     "TemporaryFileSystem=/run:ro,nosuid,nodev,noexec,size=64k,mode=0755",
     "BindPaths=/run/portal-rb/s-0123456789ab",
+    "PrivateTmp=yes",
     "BindPaths=/run/portal-rb-tmp/0123456789ab:/tmp",
     "BindPaths=/run/portal-rb-tmp/0123456789ab:/var/tmp",
     "BindReadOnlyPaths=/run/portal-rb-static/bin:/mnt",
@@ -131,6 +132,18 @@ check("environment: geometry, clipboard, home, chromium (no window manager varia
 for needle in ("SocketBindDeny=any", "IPAccounting=yes", "TemporaryFileSystem=/run:ro,nosuid,nodev,noexec,size=64k,mode=0755",
                "BindPaths=/run/portal-rb/s-0123456789ab", "DynamicUser=yes", "OOMPolicy=continue"):
     check(f"property present: {needle}", needle in P)
+# D6 on systemd 257: DynamicUser=yes implies PrivateTmp=disconnected there, a fresh 3.2 GB tmpfs mounted over the BindPaths=. Only a
+# PrivateTmp=yes of our own keeps the capped /tmp and /var/tmp (measured on Debian 12 / systemd 252 and Debian 13 / systemd 257).
+for _script, _pfx in (("session.py", L.UNIT_PREFIX), ("probe.py", L.PROBE_PREFIX), ("session.py", L.TEST_PREFIX)):
+    _pp = props(BA(spec(), _pfx, _script))
+    _pt = [x for x in _pp if x.startswith("PrivateTmp")]
+    check(f"PrivateTmp=yes is named once and is not disconnected ({_script}, {_pfx})", _pt == ["PrivateTmp=yes"], str(_pt))
+    check(f"the capped /tmp and /var/tmp binds are still there, once each ({_script}, {_pfx})",
+          _pp.count("BindPaths=/run/portal-rb-tmp/0123456789ab:/tmp") == 1 and _pp.count("BindPaths=/run/portal-rb-tmp/0123456789ab:/var/tmp") == 1)
+    check(f"PrivateTmp=yes comes before the /tmp binds, DynamicUser=yes stays ({_script}, {_pfx})",
+          _pp.index("PrivateTmp=yes") < _pp.index("BindPaths=/run/portal-rb-tmp/0123456789ab:/tmp") and "DynamicUser=yes" in _pp)
+check("the source says why PrivateTmp=yes is there (252 implies yes, 256 and later disconnected)",
+      "PrivateTmp=disconnected" in (ROOT / "rbrowser_launch.py").read_text() and 'p("PrivateTmp=yes")' in (ROOT / "rbrowser_launch.py").read_text())
 check("slice name is system-portalrb.slice", "--slice=system-portalrb.slice" in args)
 check("the runtime directory is on the portal tmpfs (portal-rb/s-<hex>)", "RuntimeDirectory=portal-rb/s-0123456789ab" in P)
 check("IPAddressDeny is one element, space separated, from the deny list",
@@ -161,7 +174,7 @@ for bad in ("relative/path", "", "/", "/a\nb", "/a\x00b", "/a%b", "/a/../b", "/a
 
 # the must-never-emit list
 blob = "\n".join(args)
-for banned in ("RestrictNamespaces", "ProcSubset", "SystemCallFilter", "PrivateNetwork", "PrivateTmp", "PrivateUsers",
+for banned in ("RestrictNamespaces", "ProcSubset", "SystemCallFilter", "PrivateNetwork", "PrivateTmp=disconnected", "PrivateTmp=no", "PrivateTmp=false", "PrivateUsers",
                "--no-sandbox", "-shared", "-nolisten local", "RB_DISPLAY", "CPUWeight", "StateDirectory", "bash", "/bin/sh"):
     check(f"never emitted: {banned}", banned not in blob)
 check("never emitted: an element that is exactly -c, sh or bash", not ({"-c", "sh", "bash"} & set(args)))

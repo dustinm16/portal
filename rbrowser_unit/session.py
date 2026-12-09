@@ -70,10 +70,12 @@ CTL_REPLY_S = 5.0             # how long a client may take to read a reply (a cl
 # a busy Chromium works through the map change and the key in the order they were sent, an idle one starts on the key while it still reads the map.
 TYPE_MAX_CHARS = 5000         # characters of one `type` request (the page's own limit)
 CTL_TYPE_MAX = 70000          # bytes of a `type` request line: 5000 characters, an emoji as two \uXXXX escapes, about 60 KB
-TYPE_BUDGET_S = 55.0          # time limit of one `type` request (5000 different characters take 50 s); what is not typed by then is reported as not typed
+TYPE_BUDGET_S = 55.0          # time limit of one `type` request (about 1000 characters that are on no key take 55 s at TYPE_MAP_WAIT_S; 5000 of them were 50 s at 10 ms); what is not typed by then is reported as not typed
 SCRATCH_COUNT = 8             # keys this process owns for typing; never empty, so x11vnc never takes one
 SCRATCH_SYM = 0xFFFFFF        # VoidSymbol: what a scratch key holds when it is not in use
-TYPE_MAP_WAIT_S = 0.010       # between a key's new binding and its press (Chromium reads the map on the change)
+TYPE_MAP_WAIT_S = 0.050       # between a key's new binding and its press (Chromium reads the map on the change). 10 ms (1.26.3, Debian 12 rig) lost
+                              # every character that is on no key on the Debian 13 host (Chromium 156 in the full session, address bar as the target:
+                              # 17 of 24 arrived, three runs of three); 50 ms typed all 24 there. Costs 50 ms per character that is on no key.
 TYPE_SETTLE_S = 0.080         # a scratch key is not rebound, and goes back to the placeholder, sooner than this after its last press (Chromium reads a key later than it is sent)
 TYPE_MOD_STRIKES = 2          # a held Control, Alt, Super or AltGr key is found down more than this many times in one request (a key held or auto-repeating, not tapped): the run stops
 LOCK_MASK = 2                 # the Lock bit of the pointer state mask (Caps Lock)

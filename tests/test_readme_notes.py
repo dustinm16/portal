@@ -2176,7 +2176,7 @@ check("1.26.3: the notes say what was tried first and why it failed (wrong chara
 check("1.26.3: the notes give the rule (own keys for characters on the map, scratch keys for the others, age rule) and the constants the code has",
       "is typed by pressing its own key" in _s1263 and "the map is not touched for it" in _s1263 and "**Only a character that is on no key**" in _s1263 and "never sooner than 80 ms after its last press" in _s1263
       and all(x in _s1263 for x in ("8 scratch keys", "waits 10 ms", "At most 5000 characters", "55 seconds", "70000 bytes"))
-      and "SCRATCH_COUNT = 8 " in _sess1263 and "TYPE_MAP_WAIT_S = 0.010 " in _sess1263 and "TYPE_SETTLE_S = 0.080 " in _sess1263 and "TYPE_MAX_CHARS = 5000 " in _sess1263
+      and "SCRATCH_COUNT = 8 " in _sess1263 and "TYPE_SETTLE_S = 0.080 " in _sess1263 and "TYPE_MAX_CHARS = 5000 " in _sess1263
       and "TYPE_BUDGET_S = 55.0 " in _sess1263 and "CTL_TYPE_MAX = 70000 " in _sess1263 and "KEYMAP_RESERVE = 15 " in _sess1263)
 check("1.26.3: the notes say the first version typed wrong characters in a pattern the first measurement did not cover, with the reviewer's numbers, and the corrected method error",
       "What the first version got wrong" in _s1263 and "119 and 148 wrong characters in 2000" in _s1263 and "collapses white space" in _s1263 and "a rare wrong character under load is not excluded" in _s1263)
@@ -2400,13 +2400,13 @@ _top1282 = re.search(r"^## \[(\d+\.\d+\.\d+)\][^\n]*- (\d{4}-\d\d-\d\d)$", _chg1
 _idx1282 = (ROOT / "docs" / "upgrade-notes" / "README.md").read_text(encoding="utf-8")
 _entry1282 = _chg1282.split("## [1.28.2]")[1].split("## [1.28.1]")[0] if "## [1.28.2]" in _chg1282 else ""
 _title1282 = "the portal and its tests behave the same on Debian 13 as on Debian 12"
-check("1.28.2: VERSION, the top CHANGELOG entry, the notes file and the index agree (1.28.2, 2026-12-09, Breaking changes and both links)",
-      _ver1282 == "1.28.2" and _top1282 is not None and _top1282.group(1) == "1.28.2" and _top1282.group(2) == "2026-12-09"
+check("1.28.2: the CHANGELOG entry, the notes file and the index agree (2026-12-09, Breaking changes and both links); VERSION has moved on with later releases",
+      re.search(r"^## \[1\.28\.2\][^\n]*- 2026-12-09$", _chg1282, re.M) is not None
       and f"| [1.28.2](v1.28.2.md) | 2026-12-09 | {_title1282} |" in _idx1282
       and _idx1282.index("[1.28.2](v1.28.2.md)") < _idx1282.index("[1.28.1](v1.28.1.md)")
       and "(docs/upgrade-notes/v1.28.2.md)" in _entry1282 and "releases/tag/v1.28.2" in _entry1282 and "Breaking changes:" in _entry1282
       and f"**v1.28.2 - {_title1282}**" in _entry1282, f"{_ver1282} {_top1282}")
-check("1.28.2: the README lists the 1.28.2 notes first among the five newest",
+check("1.28.2: the README lists the 1.28.2 notes (then 1.28.1) among the five newest",
       "- [Upgrade notes for 1.28.2](docs/upgrade-notes/v1.28.2.md)\n- [Upgrade notes for 1.28.1](docs/upgrade-notes/v1.28.1.md)" in _readme_now)
 _sec1282 = _n1282.split("## Security")[1].split("\n## ")[0] if "## Security" in _n1282 else ""
 _brk1282 = _n1282.split("## Breaking changes")[1].split("\n## ")[0] if "## Breaking changes" in _n1282 else ""
@@ -2430,6 +2430,45 @@ check("1.28.2: the README names setuptools in pip's User-Agent only where it is 
 check("1.28.2: the notes and the changelog carry no emoji, no 'quantum-safe' wording and no claim of end-to-end encryption or anonymity",
       not re.search("[\U0001F000-\U0001FFFF\u2600-\u27BF]", _n1282 + _entry1282)
       and not re.search(r"quantum[- ](safe|proof|resistant)|end-to-end|anonymous", _n1282 + _entry1282, re.I))
+
+# ---- 1.28.3: the server-side browser starts on systemd 256 and later, typed text keeps characters that are on no key (docs/upgrade-notes/v1.28.3.md) ----
+_n1283_path = ROOT / "docs" / "upgrade-notes" / "v1.28.3.md"
+_n1283 = _n1283_path.read_text(encoding="utf-8") if _n1283_path.is_file() else ""
+_heads1283 = re.findall(r"^## (.+)$", _n1283, re.M)
+check("1.28.3: the notes file exists, is titled 'Upgrade notes for 1.28.3', is short, and has In one minute, Breaking changes, Security, What to do and Going back to 1.28.2, in the order an operator reads them",
+      _n1283.startswith("# Upgrade notes for 1.28.3\n") and len(_n1283.splitlines()) < 50
+      and _heads1283 == ["In one minute", "Breaking changes", "Security", "What to do", "Going back to 1.28.2"], str(_heads1283))
+_ver1283 = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
+_chg1283 = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+_top1283 = re.search(r"^## \[(\d+\.\d+\.\d+)\][^\n]*- (\d{4}-\d\d-\d\d)$", _chg1283, re.M)
+_idx1283 = (ROOT / "docs" / "upgrade-notes" / "README.md").read_text(encoding="utf-8")
+_entry1283 = _chg1283.split("## [1.28.3]")[1].split("## [1.28.2]")[0] if "## [1.28.3]" in _chg1283 else ""
+_title1283 = "the server-side browser starts on systemd 256 and later (Debian 13), and typed text keeps characters that are on no key"
+check("1.28.3: VERSION, the top CHANGELOG entry, the notes file and the index agree (1.28.3, 2026-12-09, Breaking changes and both links)",
+      _ver1283 == "1.28.3" and _top1283 is not None and _top1283.group(1) == "1.28.3" and _top1283.group(2) == "2026-12-09"
+      and f"| [1.28.3](v1.28.3.md) | 2026-12-09 | {_title1283} |" in _idx1283
+      and _idx1283.index("[1.28.3](v1.28.3.md)") < _idx1283.index("[1.28.2](v1.28.2.md)")
+      and "(docs/upgrade-notes/v1.28.3.md)" in _entry1283 and "releases/tag/v1.28.3" in _entry1283 and "Breaking changes:" in _entry1283
+      and f"**v1.28.3 - {_title1283}**" in _entry1283, f"{_ver1283} {_top1283}")
+check("1.28.3: the README lists the 1.28.3 notes first among the five newest",
+      "- [Upgrade notes for 1.28.3](docs/upgrade-notes/v1.28.3.md)\n- [Upgrade notes for 1.28.2](docs/upgrade-notes/v1.28.2.md)" in _readme_now)
+_sec1283 = _n1283.split("## Security")[1].split("\n## ")[0] if "## Security" in _n1283 else ""
+_brk1283 = _n1283.split("## Breaking changes")[1].split("\n## ")[0] if "## Breaking changes" in _n1283 else ""
+check("1.28.3: Breaking changes says None and names PrivateTmp=yes; Security says no vulnerability is fixed and the refusal was the sandbox check working",
+      _brk1283.strip().startswith("None.") and "`PrivateTmp=yes`" in _brk1283
+      and "No vulnerability is fixed" in _sec1283 and "sandbox check working as designed" in _sec1283
+      and "no vulnerability is fixed" in _entry1283 and "None." in _entry1283.split("Breaking changes:")[1])
+_launch1283 = (ROOT / "rbrowser_launch.py").read_text(encoding="utf-8")
+check("1.28.3: what the notes say about the code is what the code has (PrivateTmp=yes next to DynamicUser=yes, the 32 MiB cap, TYPE_MAP_WAIT_S of 50 ms)",
+      'p("PrivateTmp=yes")' in _launch1283 and 'p("DynamicUser=yes")' in _launch1283
+      and __import__("rbrowser_launch").TMP_MB == 32 and "32 MiB" in _n1283
+      and __import__("rbrowser_unit.session", fromlist=["x"]).TYPE_MAP_WAIT_S == 0.050 and "TYPE_MAP_WAIT_S" in _n1283 and "50 ms instead of 10 ms" in _n1283
+      and "systemd 256" in _n1283 and "On systemd 252 (Debian 12) nothing changes" in _n1283)
+check("1.28.3: the README says Debian 13 with systemd 257 is tested since 1.28.3",
+      _readme_now.count("since 1.28.3, Debian 13 with systemd 257") + _readme_now.count("since 1.28.3, on Debian 13 with systemd 257") == 2)
+check("1.28.3: the notes and the changelog carry no emoji, no 'quantum-safe' wording and no claim of end-to-end encryption or anonymity",
+      not re.search("[\U0001F000-\U0001FFFF\u2600-\u27BF]", _n1283 + _entry1283)
+      and not re.search(r"quantum[- ](safe|proof|resistant)|end-to-end encrypt|anonymous", _n1283 + _entry1283, re.I))
 
 if failures:
     print(f"\ntest_readme_notes: {len(failures)} FAILED: " + "; ".join(failures))

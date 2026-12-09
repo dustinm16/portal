@@ -570,7 +570,8 @@ def check_mounts(targets, runtime_dir, work_dir="/run/work"):
             problems.append(f"{path} is {total >> 10} KiB, expected {size >> 10}")
         if _fstype(mi, path) != "tmpfs":
             problems.append(f"{path} is not a tmpfs")
-    # D6: DynamicUser=yes forces PrivateTmp=yes (root disk, no cap) and ignores TemporaryFileSystem= for /tmp and /var/tmp; the
+    # D6: DynamicUser=yes implies a private /tmp (yes on systemd 252, disconnected on 256 and later; the launcher names PrivateTmp=yes) and
+    # ignores TemporaryFileSystem= for /tmp and /var/tmp; the
     # launcher binds a directory of its capped tmpfs over both. The size check above proves the file system (a tmpfs of tmp_mb), NOT
     # a cap per unit: that tmpfs is shared by every unit (the cap is per host, see TMP_OPTIONS in rbrowser_launch)
     try:

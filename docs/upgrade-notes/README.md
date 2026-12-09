@@ -6,6 +6,7 @@ One page per release, newest first. Each page says what changes when you upgrade
 
 | Release | Date | Title |
 |---|---|---|
+| [1.28.3](v1.28.3.md) | 2026-12-09 | the server-side browser starts on systemd 256 and later (Debian 13), and typed text keeps characters that are on no key |
 | [1.28.2](v1.28.2.md) | 2026-12-09 | the portal and its tests behave the same on Debian 13 as on Debian 12 |
 | [1.28.1](v1.28.1.md) | 2026-12-09 | restored uploads are private, checked MediaMTX tags and downloads, and old server certificates can be pruned |
 | [1.28.0](v1.28.0.md) | 2026-12-04 | post-quantum certificates, a private certificate authority and an honest transport status |

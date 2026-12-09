@@ -312,10 +312,16 @@ def build_unit_args(spec: LaunchSpec, unit_prefix: str = UNIT_PREFIX, script: st
     p("TemporaryFileSystem=/dev/shm:rw,nosuid,nodev,size=64m,mode=1777")
     p("TemporaryFileSystem=/run:ro,nosuid,nodev,noexec,size=64k,mode=0755")
     p(f"BindPaths={RUN_DIR}/s-{spec.ident}")
-    # D6 (measured on systemd 252, live): DynamicUser=yes forces PrivateTmp=yes, which keeps /tmp and /var/tmp on the root disk
-    # without a cap, and a TemporaryFileSystem= of those paths is dropped. A BindPaths= over them DOES take effect, so both are
-    # a directory of the capped tmpfs RUN_TMP (the launcher creates it, mode 1777, before the start and removes it after the
-    # stop). ReadOnlyPaths= and InaccessiblePaths= also work but Xvfb needs a writable /tmp (xkbcomp writes the keymap there).
+    # D6 (measured on systemd 252 and 257, live): DynamicUser=yes implies a private /tmp and /var/tmp, which would sit on the
+    # root disk without a cap, and a TemporaryFileSystem= of those paths is dropped. A BindPaths= over them DOES take effect, so
+    # both are a directory of the capped tmpfs RUN_TMP (the launcher creates it, mode 1777, before the start and removes it
+    # after the stop). ReadOnlyPaths= and InaccessiblePaths= also work but Xvfb needs a writable /tmp (xkbcomp writes the keymap
+    # there). What DynamicUser= implies differs: systemd 252 implies PrivateTmp=yes, systemd 256 and later imply
+    # PrivateTmp=disconnected unless PrivateTmp= is set by hand (systemd.exec(5), DynamicUser=). A disconnected private tmp is a
+    # new tmpfs of its own (a fifth of the memory, 3.2 GB on the Debian 13 machine) and the BindPaths= above did not show: the
+    # unit saw that tmpfs and the preflight's mounts check failed. Naming PrivateTmp=yes ourselves keeps the capped bind on both
+    # (measured on 257 with and without it). On 252 it changes nothing, DynamicUser= implied the same value there.
+    p("PrivateTmp=yes")
     p(f"BindPaths={RUN_TMP}/{spec.ident}:/tmp")
     p(f"BindPaths={RUN_TMP}/{spec.ident}:/var/tmp")
     p(f"BindReadOnlyPaths={STATIC_DIR}/bin:/mnt")
