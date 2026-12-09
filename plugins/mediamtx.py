@@ -155,7 +155,7 @@ class MediaMTXPlugin(PluginBase):
         # services keep the shared session.
         session = None
         if config.get("_ssrf_safe"):
-            session = aiohttp.ClientSession(connector=_SSRFSafeConnector())
+            session = aiohttp.ClientSession(connector=_SSRFSafeConnector(**({"connection_lan": True} if config.get("_lan_ok") else {})))
         try:
             await self._session_loop(ws, session, api_url, webrtc_url,
                                      default_stream, allowed_streams, timeout, user_id)

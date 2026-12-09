@@ -2349,8 +2349,8 @@ check("1.28.1: the CHANGELOG entry, the notes file and the index agree (2026-12-
       and _idx1281.index("[1.28.1](v1.28.1.md)") < _idx1281.index("[1.28.0](v1.28.0.md)")
       and "(docs/upgrade-notes/v1.28.1.md)" in _entry1281 and "releases/tag/v1.28.1" in _entry1281 and "Breaking changes:" in _entry1281
       and f"**v1.28.1 - {_title1281}**" in _entry1281, f"{_ver1281} {_top1281}")
-check("1.28.1: the README lists the 1.28.1 notes (then 1.28.0) among the five newest",
-      "- [Upgrade notes for 1.28.1](docs/upgrade-notes/v1.28.1.md)\n- [Upgrade notes for 1.28.0](docs/upgrade-notes/v1.28.0.md)" in _readme_now)
+check("1.28.1: the README links the 1.28.1 notes (the list of the five newest has moved on with later releases)",
+      "(docs/upgrade-notes/v1.28.1.md)" in _readme_now)
 _sec1281 = _n1281.split("## Security")[1].split("\n## ")[0] if "## Security" in _n1281 else ""
 _brk1281 = _n1281.split("## Breaking changes")[1].split("\n## ")[0] if "## Breaking changes" in _n1281 else ""
 check("1.28.1: Breaking changes names the restored upload modes, and does not say 'none' for them; Security names the six items",
@@ -2483,13 +2483,13 @@ _top1284 = re.search(r"^## \[(\d+\.\d+\.\d+)\][^\n]*- (\d{4}-\d\d-\d\d)$", _chg1
 _idx1284 = (ROOT / "docs" / "upgrade-notes" / "README.md").read_text(encoding="utf-8")
 _entry1284 = _chg1284.split("## [1.28.4]")[1].split("## [1.28.3]")[0] if "## [1.28.4]" in _chg1284 else ""
 _title1284 = "the portal stops and restarts in bounded time: a managed service that does not exit is killed, with its whole process group"
-check("1.28.4: VERSION, the top CHANGELOG entry, the notes file and the index agree (1.28.4, 2026-12-09, Breaking changes and both links)",
-      _ver1284 == "1.28.4" and _top1284 is not None and _top1284.group(1) == "1.28.4" and _top1284.group(2) == "2026-12-09"
+check("1.28.4: the CHANGELOG entry, the notes file and the index agree (2026-12-09, Breaking changes and both links); VERSION has moved on with later releases",
+      re.search(r"^## \[1\.28\.4\][^\n]*- 2026-12-09$", _chg1284, re.M) is not None
       and f"| [1.28.4](v1.28.4.md) | 2026-12-09 | {_title1284} |" in _idx1284
       and _idx1284.index("[1.28.4](v1.28.4.md)") < _idx1284.index("[1.28.3](v1.28.3.md)")
       and "(docs/upgrade-notes/v1.28.4.md)" in _entry1284 and "releases/tag/v1.28.4" in _entry1284 and "Breaking changes:" in _entry1284
       and f"**v1.28.4 - {_title1284}**" in _entry1284, f"{_ver1284} {_top1284}")
-check("1.28.4: the README lists the 1.28.4 notes first among the five newest",
+check("1.28.4: the README lists the 1.28.4 notes (then 1.28.3) among the five newest",
       "- [Upgrade notes for 1.28.4](docs/upgrade-notes/v1.28.4.md)\n- [Upgrade notes for 1.28.3](docs/upgrade-notes/v1.28.3.md)" in _readme_now)
 _sec1284 = _n1284.split("## Security")[1].split("\n## ")[0] if "## Security" in _n1284 else ""
 _brk1284 = _n1284.split("## Breaking changes")[1].split("\n## ")[0] if "## Breaking changes" in _n1284 else ""
@@ -2512,6 +2512,73 @@ check("1.28.4: the notes say the restart into 1.28.4 can take up to 90 seconds o
 check("1.28.4: the notes and the changelog carry no emoji, no 'quantum-safe' wording and no claim of end-to-end encryption or anonymity",
       not re.search("[\U0001F000-\U0001FFFF\u2600-\u27BF]", _n1284 + _entry1284)
       and not re.search(r"quantum[- ](safe|proof|resistant)|end-to-end encrypt|anonymous", _n1284 + _entry1284, re.I))
+
+# ---- 1.29.0: CONNECTION_LAN_ALLOW, private devices that connections may reach (docs/upgrade-notes/v1.29.0.md) ----
+_n1290_path = ROOT / "docs" / "upgrade-notes" / "v1.29.0.md"
+_n1290 = _n1290_path.read_text(encoding="utf-8") if _n1290_path.is_file() else ""
+_heads1290 = re.findall(r"^## (.+)$", _n1290, re.M)
+check("1.29.0: the notes file exists, is titled 'Upgrade notes for 1.29.0', is short, and has In one minute, the exposure section, Breaking changes, Security, What to do, Using LAN targets and Going back to 1.28.4, in the order an operator reads them",
+      _n1290.startswith("# Upgrade notes for 1.29.0\n") and len(_n1290.splitlines()) < 80
+      and _heads1290 == ["In one minute", "What listing a device exposes", "Breaking changes", "Security", "What to do", "Using LAN targets", "Going back to 1.28.4"], str(_heads1290))
+_ver1290 = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
+_chg1290 = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+_top1290 = re.search(r"^## \[(\d+\.\d+\.\d+)\][^\n]*- (\d{4}-\d\d-\d\d)$", _chg1290, re.M)
+_idx1290 = (ROOT / "docs" / "upgrade-notes" / "README.md").read_text(encoding="utf-8")
+_entry1290 = _chg1290.split("## [1.29.0]")[1].split("## [1.28.4]")[0] if "## [1.29.0]" in _chg1290 else ""
+_title1290 = "connections can reach private devices that the host's owner lists in CONNECTION_LAN_ALLOW (off by default)"
+check("1.29.0: VERSION, the top CHANGELOG entry, the notes file and the index agree (1.29.0, 2026-12-09, Breaking changes and both links)",
+      _ver1290 == "1.29.0" and _top1290 is not None and _top1290.group(1) == "1.29.0" and _top1290.group(2) == "2026-12-09"
+      and f"| [1.29.0](v1.29.0.md) | 2026-12-09 | {_title1290} |" in _idx1290
+      and _idx1290.index("[1.29.0](v1.29.0.md)") < _idx1290.index("[1.28.4](v1.28.4.md)")
+      and "(docs/upgrade-notes/v1.29.0.md)" in _entry1290 and "releases/tag/v1.29.0" in _entry1290 and "Breaking changes:" in _entry1290
+      and f"**v1.29.0 - {_title1290}**" in _entry1290, f"{_ver1290} {_top1290}")
+check("1.29.0: the README lists the 1.29.0 notes first among the five newest",
+      "- [Upgrade notes for 1.29.0](docs/upgrade-notes/v1.29.0.md)\n- [Upgrade notes for 1.28.4](docs/upgrade-notes/v1.28.4.md)" in _readme_now)
+_one1290 = _n1290.split("## In one minute")[1].split("\n## ")[0] if "## In one minute" in _n1290 else ""
+_risk1290 = _n1290.split("## What listing a device exposes")[1].split("\n## ")[0] if "## What listing a device exposes" in _n1290 else ""
+_sec1290 = _n1290.split("## Security")[1].split("\n## ")[0] if "## Security" in _n1290 else ""
+_brk1290 = _n1290.split("## Breaking changes")[1].split("\n## ")[0] if "## Breaking changes" in _n1290 else ""
+_back1290 = _n1290.split("## Going back to 1.28.4")[1] if "## Going back to 1.28.4" in _n1290 else ""
+check("1.29.0: the notes say the setting is off by default and that nothing changes without it",
+      "**Off by default.**" in _one1290 and "every private address is refused for connections with \"Host not allowed\", as in 1.28.4" in _one1290
+      and "an install that does not set it behaves as before" in _n1290
+      and "It is empty by default: every private address stays refused with \"Host not allowed\" and nothing changes for an install that does not set it." in _entry1290)
+check("1.29.0: the exposure section states the five risks plainly (internet-facing path, the portal's LAN address, onward from a shell, broad ranges and bridges, finding the list by trying saves)",
+      "reach the listed devices through the internet-facing portal" in _risk1290
+      and "the portal's LAN address, not from the person" in _risk1290
+      and "can go onward from it to whatever it can reach, outside the portal's control" in _risk1290
+      and "containers or virtual machines behind this host's bridge interfaces" in _risk1290 and "172.16.0.0/12 covers the usual Docker and libvirt networks" in _risk1290
+      and "can find out what is on it by trying to save connections" in _risk1290
+      and "reaches the listed devices through the internet-facing portal" in _entry1290 and "the device sees the portal's LAN address" in _entry1290
+      and "can go onward from it" in _entry1290 and "containers or virtual machines behind the host's bridge interfaces" in _entry1290
+      and "by trying to save connections" in _entry1290)
+check("1.29.0: Breaking changes says None without the setting and lists the API additions; Security says no vulnerability is fixed",
+      _brk1290.strip().startswith("None for an install without the setting") and "connection_lan" in _brk1290 and "Private addresses need an entry in CONNECTION_LAN_ALLOW in .env" in _brk1290
+      and "`connection.lan_target`" in _brk1290 and "No vulnerability is fixed" in _sec1290
+      and "no vulnerability is fixed" in _entry1290 and "None for an install without the setting" in _entry1290.split("Breaking changes:")[1])
+check("1.29.0: the notes say what going back means (one nullable column, the schema record, connections to listed devices refused again, the field shown by 1.28.4)",
+      "`user_connections.lan_approved_fp`" in _back1290 and "does not read it" in _back1290 and "schema version record" in _back1290
+      and "refused again at connect" in _back1290 and "`lan_approved_fp`, a 32-character fingerprint" in _back1290)
+check("1.29.0: the notes carry the example entries, the IPv4 one with a port and an IPv6 one in brackets",
+      "CONNECTION_LAN_ALLOW=10.0.0.220:7000" in _n1290 and "[fd00::5]:8006" in _n1290)
+_host1290 = (ROOT / "host_check.py").read_text(encoding="utf-8")
+_srv1290 = (ROOT / "server.py").read_text(encoding="utf-8")
+_cfg1290 = (ROOT / "config.py").read_text(encoding="utf-8")
+_db1290 = (ROOT / "database.py").read_text(encoding="utf-8")
+check("1.29.0: what the notes say about the code is what the code has (default empty, the ranges, /8 and /48, the always-refused list, the full-scope check, the audit action, the message, the column)",
+      'CONNECTION_LAN_ALLOW: str = os.getenv("CONNECTION_LAN_ALLOW", "")' in _cfg1290
+      and "'10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '100.64.0.0/10', 'fc00::/7'" in _host1290
+      and "LAN_MIN_PREFIX_V4 = 8" in _host1290 and "LAN_MIN_PREFIX_V6 = 48" in _host1290
+      and "ip.is_loopback or is_blocked_address_lan(str(ip))" in _host1290 and "if own is None or ip in own:" in _host1290
+      and '"*" not in (getattr(token, "scopes", None) or ())' in _srv1290
+      and '"connection.lan_target"' in _srv1290
+      and 'LAN_HINT = "Private addresses need an entry in CONNECTION_LAN_ALLOW in .env"' in _srv1290
+      and '"Host not allowed. " + LAN_HINT if admin else "Host not allowed"' in _srv1290
+      and "ALTER TABLE user_connections ADD COLUMN lan_approved_fp TEXT DEFAULT NULL" in _db1290
+      and all(x in _n1290 for x in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "fc00::/7", "/8 (IPv4)", "/48 (IPv6)", "`connection.lan_target`", "`user_connections.lan_approved_fp`")))
+check("1.29.0: the notes and the changelog carry no emoji, no 'quantum-safe' wording, no claim of end-to-end encryption or anonymity, and no unqualified 'safe' or 'secure'",
+      not re.search("[\U0001F000-\U0001FFFF\u2600-\u27BF]", _n1290 + _entry1290)
+      and not re.search(r"quantum[- ](safe|proof|resistant)|end-to-end encrypt|anonymous|\bsafe\b|\bsecure\b", _n1290 + _entry1290, re.I))
 
 if failures:
     print(f"\ntest_readme_notes: {len(failures)} FAILED: " + "; ".join(failures))

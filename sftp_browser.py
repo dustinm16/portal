@@ -21,7 +21,7 @@ logger = logging.getLogger("portal")
 SFTP_ELIGIBLE_TYPES = {"ssh", "sftp"}
 
 
-async def connect_sftp(connection: dict, addrs: Optional[list] = None) -> tuple[Optional[asyncssh.SSHClientConnection], Optional[asyncssh.SFTPClient], Optional[str]]:
+async def connect_sftp(connection: dict, addrs: Optional[list] = None, *, connection_lan: bool = False) -> tuple[Optional[asyncssh.SSHClientConnection], Optional[asyncssh.SFTPClient], Optional[str]]:
     """Establish SFTP session from a user_connection record.
 
     The server's host key is verified against the connection's pin before any
@@ -50,7 +50,8 @@ async def connect_sftp(connection: dict, addrs: Optional[list] = None) -> tuple[
     # address, so a later DNS answer cannot differ from the one checked.
     if addrs is None:
         try:
-            addrs = await resolve_checked_host(connection["host"], connection.get("port") or 22)
+            addrs = await resolve_checked_host(connection["host"], connection.get("port") or 22,
+                                               **({"connection_lan": True} if connection_lan else {}))
         except HostCheckError:
             logger.warning("SFTP connect refused by outbound host policy")
             return None, None, "Host not allowed"

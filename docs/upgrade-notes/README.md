@@ -6,6 +6,7 @@ One page per release, newest first. Each page says what changes when you upgrade
 
 | Release | Date | Title |
 |---|---|---|
+| [1.29.0](v1.29.0.md) | 2026-12-09 | connections can reach private devices that the host's owner lists in CONNECTION_LAN_ALLOW (off by default) |
 | [1.28.4](v1.28.4.md) | 2026-12-09 | the portal stops and restarts in bounded time: a managed service that does not exit is killed, with its whole process group |
 | [1.28.3](v1.28.3.md) | 2026-12-09 | the server-side browser starts on systemd 256 and later (Debian 13), and typed text keeps characters that are on no key |
 | [1.28.2](v1.28.2.md) | 2026-12-09 | the portal and its tests behave the same on Debian 13 as on Debian 12 |

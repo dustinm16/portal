@@ -4,6 +4,23 @@ All notable changes to Open Relay Portal are listed here, newest first, in the s
 
 ## Unreleased
 
+## [1.29.0](https://github.com/dustinm16/portal/releases/tag/v1.29.0) - 2026-12-09
+
+**v1.29.0 - connections can reach private devices that the host's owner lists in CONNECTION_LAN_ALLOW (off by default)**
+
+- Added: `CONNECTION_LAN_ALLOW` in `.env` lists private addresses or networks (IP addresses or CIDR networks, each optionally with a port; an IPv6 address in brackets when a port is given) that connections (SSH, SFTP, web interfaces, Proxmox and the other types) may target. Only private-use ranges are accepted (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, fc00::/7), nothing broader than /8 (IPv4) or /48 (IPv6); other entries are ignored with a warning in the log at start. It is empty by default: every private address stays refused with "Host not allowed" and nothing changes for an install that does not set it.
+- Always refused, whatever is listed: loopback, link-local, multicast, the unspecified address, cloud metadata addresses and every address of the portal's own host (refused too when the host's addresses cannot be read).
+- Only an administrator (role `admin` or `superadmin`) with a full-scope credential can save a connection to a listed target; for members the answer stays "Host not allowed". Such a save stores an approval mark tied to the host, port and target URLs; any later change of one of them ends it. At every connect the address that is dialled is checked again, the mark must match and the owner must still be an administrator. People the connection is shared with may use it. Scope: connections only; webhooks, relays, link previews and the server-side browser are unchanged.
+- Added: the audit entry `connection.lan_target` (who, which connection, `created` or `retargeted`; no address), a read-only line in Admin > Settings (the entries only for a superadmin) and the field `connection_lan` in `GET /api/settings/permissions`. For an administrator with a full-scope credential the `403` for a refused host now reads `Host not allowed. Private addresses need an entry in CONNECTION_LAN_ALLOW in .env`.
+- What it exposes: whoever is granted such a connection reaches the listed devices through the internet-facing portal; the device sees the portal's LAN address; someone with a shell on a listed device can go onward from it; a broad range can cover containers or virtual machines behind the host's bridge interfaces; an administrator who is not a superadmin can find out what is listed by trying to save connections.
+- Database: one nullable column, `user_connections.lan_approved_fp`, added at start. 1.28.4 ignores it and starts on the same database, but then refuses private addresses again.
+- Security: no vulnerability is fixed.
+- Upgrade: nothing to do. To use it, add the setting to `.env`, restart and save each connection again as an administrator.
+
+Breaking changes: None for an install without the setting, except the API additions above (the longer `403` text for administrators, the new field and the new audit action).
+
+[Upgrade notes](docs/upgrade-notes/v1.29.0.md) | [GitHub release](https://github.com/dustinm16/portal/releases/tag/v1.29.0)
+
 ## [1.28.4](https://github.com/dustinm16/portal/releases/tag/v1.28.4) - 2026-12-09
 
 **v1.28.4 - the portal stops and restarts in bounded time: a managed service that does not exit is killed, with its whole process group**

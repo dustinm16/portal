@@ -64,6 +64,7 @@ instance is staged; a production process never looks at it.
 """
 
 import asyncio
+import dataclasses
 import logging
 import os
 import random
@@ -153,10 +154,13 @@ class Target:
     scheme: str = ""          # http only
     verify_ssl: bool = False  # http only
     url: str = ""             # http only: origin plus "/", no user info, no query
+    connection_lan: bool = False   # the owner is an administrator and CONNECTION_LAN_ALLOW is set: that list applies
 
     @property
     def key(self) -> tuple:
-        return (self.kind, self.scheme, self.host.lower(), self.port, self.verify_ssl)
+        base = (self.kind, self.scheme, self.host.lower(), self.port, self.verify_ssl)
+        # a target the list applies to is not shared with one it does not apply to
+        return base + (True,) if self.connection_lan else base
 
 
 def _port_ok(value) -> Optional[int]:
@@ -250,7 +254,8 @@ def _ms(seconds: float) -> int:
 
 
 async def _probe_tcp(target: Target, lan: bool) -> Result:
-    addrs = await resolve_checked_host(target.host, target.port, timeout=RESOLVE_TIMEOUT, allow_private=lan)
+    addrs = await resolve_checked_host(target.host, target.port, timeout=RESOLVE_TIMEOUT, allow_private=lan,
+                                       **({"connection_lan": True} if target.connection_lan else {}))
     t0 = time.monotonic()
     _reader, writer = await try_each_address(
         addrs, lambda a: asyncio.open_connection(a, target.port), CONNECT_TIMEOUT)
@@ -264,8 +269,10 @@ async def _probe_tcp(target: Target, lan: bool) -> Result:
 
 
 async def _probe_http(target: Target, lan: bool) -> Result:
-    addrs = await resolve_checked_host(target.host, target.port, timeout=RESOLVE_TIMEOUT, allow_private=lan)
+    addrs = await resolve_checked_host(target.host, target.port, timeout=RESOLVE_TIMEOUT, allow_private=lan,
+                                       **({"connection_lan": True} if target.connection_lan else {}))
     connector = _CheckedConnector(resolver=_PinnedResolver({target.host: addrs}), allow_private=lan,
+                                  connection_lan=target.connection_lan,
                                   ssl=target.verify_ssl, force_close=True, limit=1, use_dns_cache=False)
     session = aiohttp.ClientSession(
         connector=connector, cookie_jar=aiohttp.DummyCookieJar(), auto_decompress=False, trust_env=False,
@@ -521,6 +528,17 @@ class Monitor:
 
     # -- one round
 
+    async def _owner_lan(self, owner_id) -> bool:
+        """CONNECTION_LAN_ALLOW is set and this owner is an administrator now (read from the database)."""
+        if not host_check.connection_lan_active():
+            return False
+        try:
+            user = await self.db.get_user_by_id(owner_id)
+        except Exception:
+            return False
+        role = (user or {}).get("role") or ("superadmin" if (user or {}).get("is_admin") else "user")
+        return role in ("admin", "superadmin")
+
     def _lan_allowed(self, target: Target, stage_ports: frozenset) -> bool:
         return self.stage_mode and target.host == "127.0.0.1" and target.port in stage_ports
 
@@ -570,13 +588,17 @@ class Monitor:
         groups: dict = {}                 # target key -> (target, [rows])
         owner_keys: dict = {}             # owner -> target keys in the order they are to be probed
         unprobed = []
+        owner_lan: dict = {}              # owner -> may the connection list apply (the owner is an administrator now)
         for o in owners:
             mine: list = []
+            owner_lan[o] = await self._owner_lan(o)
             for cid in by_owner[o][:OWNER_SCAN]:
                 row = rowmap.get(cid)
                 if row is None:
                     continue
                 t = target_of(row, self.types)
+                if t is not None and owner_lan[o] and host_check.connection_lan_approved(row, self.types):
+                    t = dataclasses.replace(t, connection_lan=True)
                 if t is None or (self.stage_mode and not self._lan_allowed(t, stage_ports)):
                     unprobed.append((row, ("none",)))
                     continue

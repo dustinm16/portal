@@ -51,7 +51,7 @@ def _user_policy(config: dict) -> bool:
 
 def _new_connector(config: dict, verify_ssl):
     if _user_policy(config):
-        return _SSRFSafeConnector(ssl=verify_ssl)
+        return _SSRFSafeConnector(ssl=verify_ssl, **({"connection_lan": True} if config.get("_lan_ok") else {}))
     return aiohttp.TCPConnector(ssl=verify_ssl)
 
 
@@ -68,7 +68,8 @@ async def _check_proxy_target(url: str, config: dict) -> bool:
         return not _is_blocked_proxy_host(urlparse(url or "").hostname or "")
     try:
         parsed = urlparse(url or "")
-        await resolve_checked_host(parsed.hostname or "", parsed.port or 0)
+        await resolve_checked_host(parsed.hostname or "", parsed.port or {"http": 80, "https": 443}.get(parsed.scheme, 0),
+                                   **({"connection_lan": True} if config.get("_lan_ok") else {}))
     except (HostCheckError, ValueError):
         return False
     return True

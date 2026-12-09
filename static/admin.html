@@ -1874,6 +1874,7 @@
                                     <p style="font-size:0.75rem; color:var(--text-muted); margin:0.15rem 0 0;">When disabled, only admins can create new remote connections (SSH, VNC, etc.)</p>
                                 </div>
                             </label>
+                            <p id="perm-connection-lan" style="font-size:0.8rem; color:var(--text-secondary); margin:0;">LAN targets for connections: off</p>
                             <label style="display:flex; align-items:center; gap:0.75rem; cursor:pointer;">
                                 <input type="checkbox" id="perm-allow-streams" onchange="saveFeaturePermissions()" style="width:auto; accent-color:var(--accent-blue);">
                                 <div>
@@ -5885,6 +5886,18 @@
             } catch (e) {}
         }
 
+        // Read-only: CONNECTION_LAN_ALLOW is an .env setting. The entries come only for a superadmin.
+        function showConnectionLan(lan) {
+            const el = document.getElementById('perm-connection-lan');
+            if (!el) return;
+            let text = 'LAN targets for connections: off';
+            if (lan && lan.enabled) {
+                text = 'LAN targets for connections: ' + lan.count + (lan.count === 1 ? ' entry' : ' entries') + ' from CONNECTION_LAN_ALLOW';
+                if (Array.isArray(lan.entries) && lan.entries.length) text += ' (' + lan.entries.join(', ') + ')';
+            }
+            el.textContent = text;
+        }
+
         async function loadFeaturePermissions() {
             try {
                 const resp = await Portal.fetch('/api/settings/permissions');
@@ -5892,6 +5905,7 @@
                     const data = await resp.json();
                     document.getElementById('perm-allow-connections').checked = data.allow_user_connections !== false;
                     document.getElementById('perm-allow-streams').checked = data.allow_user_streams !== false;
+                    showConnectionLan(data.connection_lan);
                     await loadAnnounceChannels(data.stream_announce_channel_id);
                 }
             } catch (e) {}

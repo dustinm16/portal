@@ -144,6 +144,7 @@ import sshpass_rules
 import connection_secrets
 import dash_prefs
 import connection_health
+import host_check
 import grant_expiry
 import maintenance
 import blockref
@@ -154,6 +155,8 @@ from host_check import (
     BLOCKED_HOSTS, is_blocked_host, is_private_or_loopback_address, resolve_checked_host, resolve_checked_host_cached, pick_dial_address, try_each_address,
     HostCheckError, HostBlockedError, HostResolveError,
     _SSRFSafeResolver, _SSRFSafeConnector,
+    configure_connection_lan, connection_lan_active, connection_lan_policy, connection_lan_used,
+    set_extra_own_addresses,
 )
 import alerts
 import viewers as _viewers_mod
@@ -1676,6 +1679,20 @@ def _proxy_trust_status() -> dict:
             "seen as. Trust is never changed automatically."
         ) if tripped else None,
     }
+
+
+def _configure_connection_lan_at_startup() -> None:
+    """Read CONNECTION_LAN_ALLOW once (one warning per ignored entry) and tell the outbound policy which
+    addresses are this host's own. Entries are never logged otherwise."""
+    set_extra_own_addresses(lambda: _server_own_ips or ())
+    try:
+        _get_server_own_ips()          # resolved here, once, so a check never blocks on a lookup
+    except Exception as e:
+        logger.debug(f"Own addresses could not be resolved: {type(e).__name__}")
+    policy = configure_connection_lan(Config.CONNECTION_LAN_ALLOW)
+    if policy:
+        logger.info(f"LAN targets for connections: {len(policy.entries)} entr{'y' if len(policy.entries) == 1 else 'ies'} "
+                    "from CONNECTION_LAN_ALLOW")
 
 
 def _log_proxy_trust_at_startup() -> None:
@@ -5555,6 +5572,111 @@ async def _user_targets_allowed(host, config=None, port=0) -> bool:
     return True
 
 
+_DEFAULT_URL_PORTS = {"http": 80, "https": 443, "ws": 80, "wss": 443}
+
+
+def _url_host_port(url: str) -> tuple[str, int]:
+    """(hostname, port) of a URL: the port is its own or its scheme's default, 0 when it is unknown
+    or not a number. ValueError when the URL cannot be parsed at all."""
+    parts = urlparse(url)
+    try:
+        port = parts.port
+    except ValueError:
+        port = None
+    return parts.hostname or "", port or _DEFAULT_URL_PORTS.get(parts.scheme.lower(), 0)
+
+
+def _user_connection_url_targets(config, keys=None) -> list:
+    """(hostname, port) of the URLs a user connection config makes the server dial (see
+    _user_connection_urls); the port is the URL's own or its scheme's default, 0 when unknown."""
+    out = []
+    if isinstance(config, str):
+        try:
+            config = json.loads(config) if config else {}
+        except json.JSONDecodeError:
+            config = {}
+    if isinstance(config, dict):
+        for key in (keys or _USER_CONFIG_URL_KEYS):
+            val = config.get(key)
+            if isinstance(val, str) and val.strip():
+                try:
+                    out.append(_url_host_port(val.strip()))
+                except ValueError:
+                    out.append(("", 0))
+    return out
+
+
+def _lan_kw(flag) -> dict:
+    """Keyword arguments for a host-policy call: connection_lan=True only when the list applies, so that a
+    call without it is exactly what it was before CONNECTION_LAN_ALLOW existed."""
+    return {"connection_lan": True} if flag else {}
+
+
+LAN_HINT = "Private addresses need an entry in CONNECTION_LAN_ALLOW in .env"
+
+
+async def _may_use_lan_targets(token) -> bool:
+    """Whether the credential may save a connection to a host CONNECTION_LAN_ALLOW lists: an
+    administrator (role admin or superadmin, read from the database now) acting with a credential
+    that carries the whole of their authority ("*": a browser session or a full-access token or
+    key; a stream key or a scoped key never)."""
+    if token is None or _is_streamkey(token) or "*" not in (getattr(token, "scopes", None) or ()):
+        return False
+    return await _is_recording_admin(token.user_id)
+
+
+async def _owner_may_dial_lan(connection: dict) -> bool:
+    """Whether a dial of this connection may use CONNECTION_LAN_ALLOW. The one place that decides it: the
+    list is not empty, a save by an administrator with a full-scope credential approved the targets as
+    they are now (the stored mark matches the current host, port and URLs; any edit of those by anyone
+    clears or invalidates it), and the connection's OWNER is an administrator now. A grantee's own role
+    is not asked. A name that was public, or did not resolve, when it was saved never earns it."""
+    if not connection_lan_active() or not host_check.connection_lan_approved(connection, CONNECTION_TYPES):
+        return False
+    return await _is_recording_admin(connection.get("user_id"))
+
+
+async def _connection_targets_verdict(host, config, port, lan_ok: bool) -> tuple[bool, bool, bool]:
+    """Save-time policy check of a user connection's host and URL targets: (allowed, used_lan, resolved).
+    `resolved` says that every name among them resolved, so that every address was judged.
+
+    As _user_targets_allowed, but with lan_ok an address CONNECTION_LAN_ALLOW lists for the target's
+    port passes, and used_lan says that some target needed the list. A name that does not resolve
+    yet may be saved; connecting re-checks and fails closed. Without lan_ok, or with an empty list,
+    it IS _user_targets_allowed, unchanged.
+    """
+    if not (lan_ok and connection_lan_active()):
+        return await _user_targets_allowed(host, config, port), False, False
+    used, resolved = False, True
+    for h, p in [(host, port)] + _user_connection_url_targets(config):
+        if h is None:
+            continue
+        try:
+            addrs = await resolve_checked_host(h, p, **_lan_kw(lan_ok))
+        except HostBlockedError:
+            return False, used, False
+        except HostResolveError:
+            resolved = False
+            continue
+        if lan_ok and connection_lan_used(addrs):
+            used = True
+    return True, used, resolved
+
+
+def _host_refused_response(admin: bool) -> web.Response:
+    """The 403 for a refused target. Only an administrator, who can act on it, is told where the list is."""
+    return web.json_response({"error": "Host not allowed. " + LAN_HINT if admin else "Host not allowed"}, status=403)
+
+
+async def _audit_lan_target(token, conn_uuid: str, name, action: str) -> None:
+    """Audit entry for a connection saved with a target CONNECTION_LAN_ALLOW let through (who, which
+    connection, created or retargeted). It names no address and no entry of the list."""
+    user = await db.get_user_by_id(token.user_id)
+    await audit_log("connection.lan_target", token.user_id, (user or {}).get("username", "unknown"),
+                    target_type="connection", target_name=_log_text(name, 80),
+                    details={"connection": conn_uuid, "action": action})
+
+
 # Connection types mapped to plugins with full config support
 # Sensitive config fields that must never be returned in API responses
 _SENSITIVE_CONFIG_FIELDS = connection_secrets.SECRET_KEYS      # one list: every stored secret of every connection type
@@ -5568,6 +5690,7 @@ def _externalize_connection(conn: dict) -> dict:
     # (a grantee's rows carry no target since 1.22.0, and a fingerprint of a plain address can be guessed).
     conn.pop("proxy_trusted_fp", None)
     conn.pop("proxy_trusted_by", None)
+    conn.pop("lan_approved_fp", None)
     if "maintenance" in conn:
         conn.update(maintenance.public_fields(conn))
     return conn
@@ -5583,6 +5706,7 @@ def redact_connection_config(connection: dict) -> dict:
     conn = dict(connection)
     conn.pop("proxy_trusted_fp", None)         # the trust mark (a target fingerprint) is not for any caller
     conn.pop("proxy_trusted_by", None)
+    conn.pop("lan_approved_fp", None)          # nor the LAN approval mark
     config = connection_secrets.parse_config(conn.get("config", {}))
 
     conn_ssh = conn.get("type") in sshpass_rules.TYPES
@@ -5848,8 +5972,10 @@ async def http_create_user_connection(request: web.Request) -> web.Response:
 
     # Block local/internal targets for user connections (security): the host
     # and any URL in the config, literal or resolved.
-    if not await _user_targets_allowed(host, config, port or 0):
-        return web.json_response({"error": "Host not allowed"}, status=403)
+    lan_admin = await _may_use_lan_targets(token)
+    _allowed, lan_used, _resolved = await _connection_targets_verdict(host, config, port or 0, lan_admin)
+    if not _allowed:
+        return _host_refused_response(lan_admin)
     _missing = _mediamtx_missing_urls(conn_type, config)
     if _missing:
         return web.json_response(
@@ -5901,6 +6027,10 @@ async def http_create_user_connection(request: web.Request) -> web.Response:
         )
 
         logger.info(f"Connection '{name}' ({conn_type}) created by user {token.user_id}")
+        if lan_used:
+            await _audit_lan_target(token, conn_id, name, "created")
+            if _resolved:        # approved: a name that did not resolve cannot earn it
+                await db.set_connection_lan_approval(conn_id, host_check.lan_target_fingerprint(host, port, config, conn_type, CONNECTION_TYPES))
         if maint_updates:
             created = await db.get_user_connection_by_uuid(conn_id, token.user_id)
             if created:
@@ -6155,9 +6285,23 @@ async def http_update_user_connection(request: web.Request) -> web.Response:
     # Block local/internal targets for user connections (security): the
     # resulting host and any URL in the resulting (merged) config.
     new_host = data["host"] if "host" in data else None
-    if new_host is not None or "config" in data:
-        if not await _user_targets_allowed(new_host, data.get("config"), 0):
-            return web.json_response({"error": "Host not allowed"}, status=403)
+    lan_admin = await _may_use_lan_targets(token)
+    lan_used = False
+    _eff_type = data["type"] if "type" in data else connection.get("type")
+    _eff_port = max(host_check.effective_port(
+        data["port"] if "port" in data else connection.get("port"), _eff_type, CONNECTION_TYPES), 0)
+    # With a list in force an edit of the port, or of the config, judges the host that stays as well
+    # (its port may be the one that changed); without one, as before: only a host that is sent.
+    _check_host = new_host
+    if _check_host is None and connection_lan_active() and ("port" in data or "config" in data or "type" in data):
+        _check_host = connection.get("host")
+    if _check_host is not None or "config" in data or "port" in data or "type" in data:
+        _allowed, lan_used, _resolved = await _connection_targets_verdict(
+            _check_host, data.get("config"), _eff_port, lan_admin)
+        if not _allowed:
+            return _host_refused_response(lan_admin)
+    else:
+        _resolved = False
     if "config" in data or "type" in data:
         _missing = _mediamtx_missing_urls(
             data.get("type", connection.get("type")), data.get("config", connection.get("config")))
@@ -6174,6 +6318,27 @@ async def http_update_user_connection(request: web.Request) -> web.Response:
         fields = {k: v for k, v in data.items() if k in db.USER_CONNECTION_UPDATE_FIELDS}
         if await db.update_user_connection(int_id, token.user_id, **fields):
             logger.info(f"Connection {conn_uuid} updated by user {token.user_id}")
+            # The LAN approval follows the targets as saved: earned by this save when an administrator with a
+            # full-scope credential needed the list and every name resolved, kept while the targets are the
+            # ones it was given for, cleared otherwise (an edit of host, port or a URL by anyone else).
+            _new_host = data["host"] if "host" in data else connection.get("host")
+            _new_port = data["port"] if "port" in data else connection.get("port")
+            _new_type = data["type"] if "type" in data else connection.get("type")
+            _new_cfg = data["config"] if isinstance(data.get("config"), dict) else connection.get("config")
+            _new_fp = host_check.lan_target_fingerprint(_new_host, _new_port, _new_cfg, _new_type, CONNECTION_TYPES)
+            _mark = connection.get("lan_approved_fp")
+            if lan_used and _resolved and lan_admin:
+                if _mark != _new_fp:
+                    await db.set_connection_lan_approval(conn_uuid, _new_fp)
+            elif _mark and _mark != _new_fp:
+                await db.set_connection_lan_approval(conn_uuid, None)
+            if lan_used and (
+                    ("host" in data and data["host"] != connection.get("host"))
+                    or ("port" in data and (data["port"] or None) != (connection.get("port") or None))
+                    or (isinstance(data.get("config"), dict)
+                        and _user_connection_url_targets(data["config"])
+                        != _user_connection_url_targets(connection.get("config")))):
+                await _audit_lan_target(token, conn_uuid, data.get("name", connection.get("name")), "retargeted")
             await _drop_stale_proxy_trust(conn_uuid)
             await _audit_maintenance("connection.maintenance", token, connection.get("name"), connection, maint_updates)
             body = {"status": "updated"}
@@ -17738,10 +17903,16 @@ async def http_get_feature_permissions(request: web.Request) -> web.Response:
     allow_connections = await db.get_setting("allow_user_connections")
     allow_streams = await db.get_setting("allow_user_streams")
     announce = await db.get_setting("stream_announce_channel_id")
+    # CONNECTION_LAN_ALLOW is read-only here (it is an .env setting on purpose); the entries are for a superadmin only
+    lan_policy = connection_lan_policy()
+    lan = {"enabled": bool(lan_policy), "count": len(lan_policy.entries)}
+    if lan_policy and await get_user_role_from_token(token) == "superadmin":
+        lan["entries"] = [e.text for e in lan_policy.entries]
     return web.json_response({
         "allow_user_connections": allow_connections != "false",
         "allow_user_streams": allow_streams != "false",
         "stream_announce_channel_id": int(announce) if announce and announce.isdigit() else None,
+        "connection_lan": lan,
     })
 
 
@@ -18621,7 +18792,8 @@ async def _get_sftp_connection(request: web.Request, token: TokenPayload):
         return None, None, web.json_response({"error": "Connection is not SSH/SFTP type"}, status=400)
 
     try:
-        ssh_conn, sftp_client, error = await sftp_browser.connect_sftp(connection)
+        ssh_conn, sftp_client, error = await sftp_browser.connect_sftp(
+            connection, **_lan_kw(await _owner_may_dial_lan(connection)))
     except hostkeys.HostKeyRefused as refused:
         # 409 with the fingerprint; only the owner is told they may accept
         payload = hostkeys.refusal_payload(
@@ -20792,6 +20964,9 @@ async def handle_user_connection_ws(
         return
 
     conn_id = connection["id"]  # Internal integer ID for traffic_metrics
+    # Decided first, on the row as stored: the handler below adds host and port to its config, and the
+    # LAN approval is bound to the stored targets.
+    _lan = await _owner_may_dial_lan(connection)
 
     # A socket opened through a share ends with the share (expiry, revoke).
     if not await _track_shared_access(connection, token.user_id, ws):
@@ -20826,7 +21001,11 @@ async def handle_user_connection_ws(
     config.pop("_pinned_hosts", None)
     config.pop("_server_hostname", None)
     config.pop("_ssrf_safe", None)
-    _target_url_hosts = _user_connection_urls(config, ("target_url",))
+    config.pop("_lan_ok", None)
+    _target_url_hosts = _user_connection_url_targets(config, ("target_url",))
+    # CONNECTION_LAN_ALLOW applies to this dial only when the connection's targets were approved by an
+    # administrator's save and its OWNER is an administrator now (_lan, decided above); who opens it (a
+    # grantee) does not matter. The plugins that dial again themselves are told by _lan_ok.
     try:
         if plugin_name == "mediamtx":
             # The plugin dials these URLs (and falls back to a loopback
@@ -20835,13 +21014,14 @@ async def handle_user_connection_ws(
             for _key, _val in _mediamtx_urls(config).items():
                 if _val is None and _key not in _MEDIAMTX_REQUIRED_URL_KEYS:
                     continue  # optional and never dialled for a user connection
-                await resolve_checked_host(urlparse(_val or "http://localhost").hostname or "", 0)
+                _mh, _mp = _url_host_port(_val or "http://localhost")
+                await resolve_checked_host(_mh, _mp, **_lan_kw(_lan))
             config["_ssrf_safe"] = True
         elif plugin_name == "http_proxy" and _target_url_hosts:
             # A user-set target_url is dialled instead of `host`: check that
             # (the plugin's connector re-checks every address it dials).
-            for _h in _target_url_hosts:
-                await resolve_checked_host(_h, 0)
+            for _h, _hp in _target_url_hosts:
+                await resolve_checked_host(_h, _hp, **_lan_kw(_lan))
             config["_ssrf_safe"] = True
         elif plugin_name == "vpn_tunnel":
             # The tunnel never dials the connection's own host (the bridge
@@ -20850,7 +21030,7 @@ async def handle_user_connection_ws(
             config["_ssrf_safe"] = True
         elif plugin_name != "github":
             # (github never dials the connection's own host.)
-            _addrs = await resolve_checked_host(config["host"], config["port"] or 0)
+            _addrs = await resolve_checked_host(config["host"], config["port"] or 0, **_lan_kw(_lan))
             if plugin_name == "http_proxy":
                 # Marks a user connection: the plugin applies the policy
                 # connector to everything it dials.
@@ -20865,6 +21045,8 @@ async def handle_user_connection_ws(
         await ws.send_json({"type": "error", "message": "Host not allowed"})
         await ws.close(code=4003, message=b"Host not allowed")
         return
+    if _lan:
+        config["_lan_ok"] = True      # plugins that resolve again (the policy connector) apply the list too
 
     # Plugin-specific adjustments
     if plugin_name == "ssh":
@@ -23371,6 +23553,7 @@ async def _proxy_connection_authed(request: web.Request, token, call: _ProxyHttp
     if type_info.get("plugin") != "http_proxy":
         return web.Response(status=400, text="Not an HTTP proxy connection")
 
+    owner_lan = await _owner_may_dial_lan(connection)       # on the row as stored, before the config is completed below
     config = connection.get("config", {})
     if isinstance(config, str):
         try:
@@ -23420,14 +23603,15 @@ async def _proxy_connection_authed(request: web.Request, token, call: _ProxyHttp
     # Browser mode sends many requests per page: repeat checks of the same
     # name are cached briefly (the connector re-checks every dial).
     _check = resolve_checked_host_cached if browser_mode else resolve_checked_host
+    # CONNECTION_LAN_ALLOW: owner_lan, decided above (see _owner_may_dial_lan).
     try:
-        _target_url_hosts = _user_connection_urls(config, ("target_url",))
+        _target_url_hosts = _user_connection_url_targets(config, ("target_url",))
         if _target_url_hosts:
             # A user-set target_url is dialled instead of host: check only that.
-            for _h in _target_url_hosts:
-                await _check(_h, 0)
+            for _h, _hp in _target_url_hosts:
+                await _check(_h, _hp, **_lan_kw(owner_lan))
         else:
-            await _check(host, int(port))
+            await _check(host, int(port), **_lan_kw(owner_lan))
     except (HostCheckError, ValueError):
         return web.Response(status=403, text="Host not allowed")
     if not config.get("target_url"):
@@ -23456,8 +23640,11 @@ async def _proxy_connection_authed(request: web.Request, token, call: _ProxyHttp
         parsed_browse = urlparse(browse_full)
         browse_host = parsed_browse.hostname or ""
         try:
-            # Cached for a short time: the connector re-checks every dial.
-            await resolve_checked_host_cached(browse_host, parsed_browse.port or 0)
+            # Cached for a short time: the connector re-checks every dial. Another site never gets the LAN list;
+            # the connection's own origin, which the pages of its site carry in their paths, does.
+            browse_lan = owner_lan and configured_origin is not None and _origin_parts(f"{parsed_browse.scheme}://{parsed_browse.netloc}") == configured_origin
+            await resolve_checked_host_cached(browse_host, parsed_browse.port or _DEFAULT_URL_PORTS.get(parsed_browse.scheme, 0),
+                                              **_lan_kw(browse_lan))
         except (HostCheckError, ValueError):
             return web.Response(status=403, text="Host not allowed")
         target_origin = f"{parsed_browse.scheme}://{parsed_browse.netloc}"
@@ -23471,7 +23658,7 @@ async def _proxy_connection_authed(request: web.Request, token, call: _ProxyHttp
         # The same host on the other scheme (and its default port): one address, no host shown to a grantee
         alias_host = urlparse(target_url).hostname or ""
         try:
-            await resolve_checked_host_cached(alias_host, 443 if alias_seg == "~https" else 80)
+            await resolve_checked_host_cached(alias_host, 443 if alias_seg == "~https" else 80, **_lan_kw(owner_lan))
         except (HostCheckError, ValueError):
             return web.Response(status=403, text="Host not allowed")
         target_url = f"{alias_seg[1:]}://{'[' + alias_host + ']' if ':' in alias_host else alias_host}"
@@ -23479,6 +23666,10 @@ async def _proxy_connection_authed(request: web.Request, token, call: _ProxyHttp
 
     parsed_target = urlparse(target_url)
     target_origin = f"{parsed_target.scheme}://{parsed_target.netloc}"
+    # The list applies to every dial of this request, redirect hops included, but not to another site that
+    # browser mode was asked to open: that one is judged by the default policy alone.
+    proxy_lan = owner_lan and (not full_url_path or (
+        configured_origin is not None and _origin_parts(target_origin) == configured_origin))
     proxy_prefix = f"{proxy_base}/{alias_seg}" if own_alias else f"{proxy_base}/{target_origin}" if browser_mode else proxy_base
     # A connection that was only shared with this member (an administrator is not asked): the pages the proxy
     # serves are not given its scheme, host and port in the script it writes into them
@@ -23538,7 +23729,7 @@ async def _proxy_connection_authed(request: web.Request, token, call: _ProxyHttp
             if not await _credential_still_valid(token):
                 await ws.close(code=4001, message=b"session revoked")
                 return ws
-            connector = _SSRFSafeConnector(ssl=verify_ssl)
+            connector = _SSRFSafeConnector(ssl=verify_ssl, **_lan_kw(proxy_lan))
             async with aiohttp.ClientSession(connector=connector, **({"cookie_jar": jar} if jar is not None else {})) as session:
                 async with session.ws_connect(ws_url) as upstream:
                     if jar is not None:
@@ -23627,7 +23818,7 @@ async def _proxy_connection_authed(request: web.Request, token, call: _ProxyHttp
     stream_started = False
     stream_resp = None
     try:
-        connector = _SSRFSafeConnector(ssl=verify_ssl)
+        connector = _SSRFSafeConnector(ssl=verify_ssl, **_lan_kw(proxy_lan))
         async with aiohttp.ClientSession(
             connector=connector,
             timeout=_proxy_client_timeout(config),
@@ -36723,6 +36914,7 @@ class PortalServer:
         # Exemption state is complete now: lift stored automatic bans on addresses it covers
         await _drop_exempt_auto_bans()
         _log_proxy_trust_at_startup()
+        _configure_connection_lan_at_startup()
         # The Web Browser on the server: nothing at all happens (rbrowser is not called) unless it is switched on
         await _rbrowser_start()
 

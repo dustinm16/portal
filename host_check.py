@@ -11,6 +11,10 @@ and the single way to apply it to something a user typed:
     including IP literals and redirect targets, with TLS SNI and the Host
     header still using the original hostname.
 
+  * Connections only, and only when CONNECTION_LAN_ALLOW lists something: `connection_lan=True` on
+    the functions and the connector below lets a listed private (address, port) through, see the
+    section "LAN targets for user connections".
+
 Callers must treat every `HostCheckError` as "Host not allowed" towards the
 user. Exception text never carries the resolved address; it is logged
 server-side instead.
@@ -18,14 +22,18 @@ server-side instead.
 
 import asyncio
 import contextvars
+import hashlib
 import ipaddress
+import json
 import logging
 import re
 import socket
 import time
+from typing import NamedTuple
 
 import aiohttp
 import aiohttp.resolver
+import psutil
 
 logger = logging.getLogger("portal")
 
@@ -213,6 +221,276 @@ def _addr_blocked(a: str, lan: bool) -> bool:
     return is_blocked_address_lan(a) if lan else is_blocked_address(a)
 
 
+# ---------------------------------------------------------------------------
+# LAN targets for user connections (CONNECTION_LAN_ALLOW in .env)
+#
+# Off by default. When it lists something, a user connection may dial a private address that the
+# default policy refuses, but only an (address, port) the list names, and never: loopback,
+# link-local, multicast, unspecified, a cloud metadata address, or any address of this host's own
+# interfaces (so none of the portal's own or its managed services' ports, on any address of this
+# host). The decision is made on the address that is dialled, at every dial (resolve_checked_host
+# and the checked connector with connection_lan=True), so a name that moved after it was saved is
+# judged again. Callers pass connection_lan=True only for a connection whose owner may use it.
+# ---------------------------------------------------------------------------
+
+_PRIVATE_USE_NETS = tuple(ipaddress.ip_network(n) for n in (
+    '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '100.64.0.0/10', 'fc00::/7'))
+LAN_MIN_PREFIX_V4 = 8
+LAN_MIN_PREFIX_V6 = 48
+
+
+class LanEntry(NamedTuple):
+    net: object               # ipaddress network
+    port: int | None          # None: any port
+    text: str                 # normalised, for the superadmin's view
+
+
+class ConnectionLanPolicy(NamedTuple):
+    entries: tuple = ()
+    ignored: tuple = ()       # (entry text, reason) pairs, for the start-up warnings
+    notes: tuple = ()         # (entry text, remark) pairs of entries that are kept but may not mean what they look like
+
+    def __bool__(self):
+        return bool(self.entries)
+
+
+def _split_lan_token(token: str):
+    """(host text, port text or None) of one entry; ValueError when the shape is wrong."""
+    if token.startswith('['):
+        host, bracket, rest = token[1:].partition(']')
+        if not bracket or (rest and not rest.startswith(':')):
+            raise ValueError("unbalanced brackets")
+        return host, (rest[1:] if rest else None)
+    if token.count(':') == 1:
+        host, _, port = token.partition(':')
+        return host, port
+    return token, None                      # no colon, or an IPv6 address without a port
+
+
+def parse_connection_lan(text: str) -> ConnectionLanPolicy:
+    """Parse CONNECTION_LAN_ALLOW: comma or space separated entries, each an IP address or CIDR
+    network, optionally with :port (an IPv6 one in brackets when a port is given). Only private-use
+    ranges are kept (RFC 1918, IPv6 ULA, CGNAT) and nothing broader than /8 (IPv4) or /48 (IPv6);
+    every other entry is ignored with its reason. Never raises."""
+    entries, ignored, notes = [], [], []
+    for token in re.split(r"[,\s]+", text or ""):
+        if not token:
+            continue
+        if '%' in token:
+            ignored.append((token, "an IPv6 zone id (%) is not accepted"))
+            continue
+        try:
+            host, port_text = _split_lan_token(token)
+            port = None
+            if port_text is not None:
+                if not (port_text.isascii() and port_text.isdigit()) or not 0 < int(port_text) < 65536:
+                    raise ValueError("the port is not a number from 1 to 65535")
+                port = int(port_text)
+            net = ipaddress.ip_network(host.strip(), strict=False)
+        except ValueError as e:
+            reason = str(e) if str(e).startswith(("unbalanced", "the port")) else "not an IP address or network"
+            ignored.append((token, reason))
+            continue
+        if net.version == 6 and net.prefixlen == 128 and net.network_address.ipv4_mapped is not None:
+            net = ipaddress.ip_network(net.network_address.ipv4_mapped)
+        addr = net.network_address
+        if net.prefixlen == net.max_prefixlen and addr in _LAN_METADATA_ADDRS:
+            ignored.append((token, "a cloud metadata address"))
+        elif addr.is_loopback or addr.is_link_local or addr.is_multicast or addr.is_unspecified:
+            ignored.append((token, "loopback, link-local, multicast and unspecified addresses are never allowed"))
+        elif net.prefixlen < (LAN_MIN_PREFIX_V4 if net.version == 4 else LAN_MIN_PREFIX_V6):
+            ignored.append((token, f"broader than /{LAN_MIN_PREFIX_V4} (IPv4) or /{LAN_MIN_PREFIX_V6} (IPv6)"))
+        elif not any(net.version == p.version and net.subnet_of(p) for p in _PRIVATE_USE_NETS):
+            ignored.append((token, "not a private-use range (RFC 1918, IPv6 ULA or 100.64.0.0/10)"))
+        else:
+            shown = f"[{net}]:{port}" if (port and net.version == 6) else (f"{net}:{port}" if port else str(net))
+            entries.append(LanEntry(net, port, shown))
+            remark = _port_lookalike(token)
+            if remark:
+                notes.append((token, remark))
+    return ConnectionLanPolicy(tuple(entries), tuple(ignored), tuple(notes))
+
+
+def _port_lookalike(token: str) -> str | None:
+    """A remark for an IPv6 entry without brackets whose last group could have been meant as a port
+    (fd00::1:22 is the address fd00::1:22, not fd00::1 with port 22); None for anything else."""
+    if token.startswith('[') or token.count(':') < 2 or '/' in token:
+        return None
+    head, _, last = token.rpartition(':')
+    if not (last.isascii() and last.isdigit() and 0 < int(last) < 65536):
+        return None
+    try:
+        ipaddress.ip_address(head)
+    except ValueError:
+        return None
+    return f"read as the IPv6 address {token} with no port; to give port {last} to {head} write [{head}]:{last}"
+
+
+_connection_lan: ConnectionLanPolicy = ConnectionLanPolicy()
+
+
+def configure_connection_lan(text: str) -> ConnectionLanPolicy:
+    """Parse CONNECTION_LAN_ALLOW, log one warning per ignored entry and make the result the
+    process-wide policy (called once at start). Returns it."""
+    global _connection_lan
+    policy = parse_connection_lan(text)
+    for entry, reason in policy.ignored:
+        logger.warning(f"CONNECTION_LAN_ALLOW: entry {entry!r} ignored ({reason})")
+    for entry, remark in policy.notes:
+        logger.warning(f"CONNECTION_LAN_ALLOW: entry {entry!r} kept, but {remark}")
+    _connection_lan = policy
+    return policy
+
+
+def connection_lan_policy() -> ConnectionLanPolicy:
+    return _connection_lan
+
+
+def connection_lan_active() -> bool:
+    return bool(_connection_lan.entries)
+
+
+_OWN_TTL = 5.0
+_own_cache: tuple[float, frozenset | None] = (0.0, None)
+_extra_own_addresses = None        # optional callable returning more addresses (the portal's configured host names)
+
+
+def set_extra_own_addresses(provider) -> None:
+    """Let the application name more addresses of this host (resolved host names); a callable
+    returning an iterable of address strings, which must not block."""
+    global _extra_own_addresses, _own_cache
+    _extra_own_addresses = provider
+    _own_cache = (0.0, None)
+
+
+def _own_addresses() -> frozenset | None:
+    """Every address of this host's interfaces (IPv4-mapped forms unwrapped), cached for a few
+    seconds. None when they cannot be read, or when the interfaces show no address but loopback
+    (an empty answer is a failure, not "this host has no addresses"): callers then refuse."""
+    global _own_cache
+    now = time.monotonic()
+    if _own_cache[1] is not None and now - _own_cache[0] < _OWN_TTL:
+        return _own_cache[1]
+    found = set()
+    try:
+        for infos in psutil.net_if_addrs().values():
+            for info in infos:
+                if info.family in (socket.AF_INET, socket.AF_INET6):
+                    found.add(info.address.split('%', 1)[0])
+        seen_real = set()
+        for a in found:
+            try:
+                ip = ipaddress.ip_address(a)
+            except ValueError:
+                continue
+            if not ip.is_loopback:
+                seen_real.add(ip)
+        if not seen_real:
+            logger.warning("Own addresses: the interfaces list no address but loopback: LAN targets refused")
+            return None
+        if _extra_own_addresses is not None:
+            found.update(_extra_own_addresses() or ())
+    except Exception as e:
+        logger.warning(f"Own addresses could not be read ({type(e).__name__}): LAN targets refused")
+        return None
+    out = set()
+    for a in found:
+        try:
+            ip = ipaddress.ip_address(str(a).split('%', 1)[0])
+        except ValueError:
+            continue
+        out.add(getattr(ip, 'ipv4_mapped', None) or ip)
+    _own_cache = (now, frozenset(out))
+    return _own_cache[1]
+
+
+def connection_lan_allowed(addr: str, port: int, policy: ConnectionLanPolicy | None = None) -> bool:
+    """True when a connection may dial (addr, port) because CONNECTION_LAN_ALLOW lists it.
+
+    Never for loopback, link-local, multicast, the unspecified address, a metadata address, the
+    other ranges is_blocked_address_lan() refuses, or an address of this host. A listed entry with a
+    port matches that port only; port 0 (unknown) matches only an entry without a port.
+    """
+    policy = _connection_lan if policy is None else policy
+    if not policy.entries:
+        return False
+    text = (addr or '').strip()
+    if text.startswith('[') and text.endswith(']'):
+        text = text[1:-1]
+    try:
+        ip = ipaddress.ip_address(text.split('%', 1)[0])
+    except ValueError:
+        return False
+    ip = getattr(ip, 'ipv4_mapped', None) or ip
+    if ip.is_loopback or is_blocked_address_lan(str(ip)):
+        return False
+    own = _own_addresses()
+    if own is None or ip in own:
+        return False
+    for entry in policy.entries:
+        if ip in entry.net and (entry.port is None or (port and entry.port == port)):
+            return True
+    return False
+
+
+# The config keys that carry an address the server dials (server.py keeps the same tuple for the save-time check)
+LAN_URL_KEYS = ("target_url", "api_url", "webrtc_url", "hls_url")
+
+
+def effective_port(port, conn_type, types) -> int:
+    """The port a dial uses: the stored one, else the default port of the connection type (`types` maps a
+    type to its info with "default_port"; an unknown type or none given has no default), else 0."""
+    try:
+        if port and int(port) > 0:
+            return int(port)
+    except (TypeError, ValueError):
+        return -1
+    try:
+        return int(((types or {}).get(conn_type) or {}).get("default_port") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def lan_target_fingerprint(host, port, config, conn_type="", types=None) -> str:
+    """What an approval for LAN targets is bound to: the connection type, the host, the port that will be
+    dialled (the stored one, else the type's default), the config's own port and every URL that carries a
+    target. A change of any of them, the type or its default port included, makes a stored approval stop
+    matching."""
+    if isinstance(config, str):
+        try:
+            config = json.loads(config) if config else {}
+        except ValueError:
+            config = {}
+    cfg = config if isinstance(config, dict) else {}
+    parts = [str(conn_type or ""), str(host or "").strip().lower(), effective_port(port, conn_type, types),
+             str(cfg.get("port") or "")]
+    for key in LAN_URL_KEYS:
+        val = cfg.get(key)
+        parts.append(val.strip() if isinstance(val, str) else "")
+    text = json.dumps(parts, separators=(",", ":"), sort_keys=True)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:32]
+
+
+def connection_lan_approved(connection: dict, types=None) -> bool:
+    """Whether a full-scope administrator's save approved this connection's targets as they are now:
+    the stored mark (set only by such a save) matches the fingerprint of the current host, port and URLs."""
+    mark = (connection or {}).get("lan_approved_fp")
+    if not mark or not isinstance(mark, str):
+        return False
+    return mark == lan_target_fingerprint(connection.get("host"), connection.get("port"), connection.get("config"),
+                                          connection.get("type"), types)
+
+
+def connection_lan_used(addrs) -> bool:
+    """True when some of these (already checked) addresses are ones only the LAN list let through."""
+    return any(is_blocked_address(a) for a in addrs)
+
+
+def _conn_addr_blocked(addr: str, port: int) -> bool:
+    """The connection policy for one address: the default one, relaxed by the LAN list."""
+    return is_blocked_address(addr) and not connection_lan_allowed(addr, port)
+
+
 async def _resolve(host: str, port: int) -> list[str]:
     """Resolve host to address strings (stream sockets, any family). Stubbed in tests."""
     loop = asyncio.get_running_loop()
@@ -227,20 +505,32 @@ async def _resolve(host: str, port: int) -> list[str]:
 
 
 async def resolve_checked_host(host: str, port: int = 0, *, timeout: float = 5.0,
-                               allow_private: bool = False) -> list[str]:
+                               allow_private: bool = False, connection_lan: bool = False) -> list[str]:
     """Resolve `host` and return its addresses, all of which passed the policy.
 
     Raises HostBlockedError if the literal host or ANY resolved address is
     blocked, HostResolveError if it cannot be resolved (fail closed). Numeric
     spellings of IPv4 addresses are normalised and checked without DNS.
     With allow_private the LAN policy applies instead (see is_blocked_address_lan).
+    With connection_lan (a user connection whose owner may use it) an address the default
+    policy refuses passes when CONNECTION_LAN_ALLOW lists it for `port`; every address of a
+    name must be allowed one way or the other. Without a configured list it changes nothing.
     """
     if not isinstance(host, str) or not host.strip():
         raise HostBlockedError()
     h = host.strip()
     if h.startswith('[') and h.endswith(']'):
         h = h[1:-1]
-    if _host_blocked(h, allow_private):
+    conn = bool(connection_lan) and not allow_private and connection_lan_active()
+    if conn:
+        literal = _normalise_ip(h)
+        if literal is not None:
+            if _conn_addr_blocked(literal, port):
+                raise HostBlockedError()
+            return [literal]
+        if is_blocked_host(h) or is_blocked_host(h.rstrip('.')):      # names stay refused
+            raise HostBlockedError()
+    elif _host_blocked(h, allow_private):
         raise HostBlockedError()
 
     literal = _normalise_ip(h)
@@ -256,7 +546,7 @@ async def resolve_checked_host(host: str, port: int = 0, *, timeout: float = 5.0
     if not addrs:
         raise HostResolveError()
     for addr in addrs:
-        if _addr_blocked(addr, allow_private):
+        if _conn_addr_blocked(addr, port) if conn else _addr_blocked(addr, allow_private):
             if not quiet_refusals.get():
                 logger.warning(f"Outbound host check: {h!r} resolves to a blocked address ({addr})")
             raise HostBlockedError()
@@ -266,10 +556,11 @@ async def resolve_checked_host(host: str, port: int = 0, *, timeout: float = 5.0
 _CACHE_TTL = 30.0
 _CACHE_MAX = 512
 # host -> (expiry on the monotonic clock, addresses, or True when blocked)
-_check_cache: dict[str, tuple[float, object]] = {}
+_check_cache: dict = {}
 
 
-async def resolve_checked_host_cached(host: str, port: int = 0, *, ttl: float = _CACHE_TTL) -> list[str]:
+async def resolve_checked_host_cached(host: str, port: int = 0, *, ttl: float = _CACHE_TTL,
+                                      connection_lan: bool = False) -> list[str]:
     """resolve_checked_host() with a short per-host result cache.
 
     For callers that check many requests to the same few names (the browser
@@ -281,6 +572,8 @@ async def resolve_checked_host_cached(host: str, port: int = 0, *, ttl: float = 
     if not isinstance(host, str):
         raise HostBlockedError()
     key = host.strip().lower()
+    if connection_lan and connection_lan_active():
+        key = (key, port or 0, True)       # a verdict that depends on the port and the list is kept apart
     now = time.monotonic()
     hit = _check_cache.get(key)
     if hit and hit[0] > now:
@@ -288,7 +581,7 @@ async def resolve_checked_host_cached(host: str, port: int = 0, *, ttl: float = 
             raise HostBlockedError()
         return list(hit[1])
     try:
-        addrs = await resolve_checked_host(host, port)
+        addrs = await resolve_checked_host(host, port, connection_lan=connection_lan)
     except HostBlockedError:
         _cache_put(key, now + ttl, True)
         raise
@@ -365,14 +658,16 @@ class _SSRFSafeResolver(aiohttp.resolver.DefaultResolver):
     the initial check and the actual connection, this resolver catches it.
     """
 
-    def __init__(self, *args, allow_private: bool = False, **kwargs):
+    def __init__(self, *args, allow_private: bool = False, connection_lan: bool = False, **kwargs):
         super().__init__(*args, **kwargs)
         self._allow_private = allow_private
+        self._connection_lan = connection_lan
 
     async def resolve(self, host: str, port: int = 0, family: int = 0):
         result = await super().resolve(host, port, family)
+        conn = self._connection_lan and not self._allow_private and connection_lan_active()
         for entry in result:
-            if _addr_blocked(entry["host"], self._allow_private):
+            if _conn_addr_blocked(entry["host"], port) if conn else _addr_blocked(entry["host"], self._allow_private):
                 logger.warning(f"Outbound host check: {host!r} resolved to a blocked address at connect time")
                 raise HostBlockedError()
         return result
@@ -387,21 +682,34 @@ class _CheckedConnector(aiohttp.TCPConnector):
     """
 
     def __init__(self, *args, allow_private: bool = False, endpoint_blocked=None,
-                 private_only: bool = False, **kwargs):
+                 private_only: bool = False, connection_lan: bool = False, **kwargs):
         super().__init__(*args, **kwargs)
+        self._connection_lan = connection_lan     # a user connection: CONNECTION_LAN_ALLOW applies, per (address, port)
         self._allow_private = allow_private
         self._endpoint_blocked = endpoint_blocked
         self._private_only = private_only     # plain http: every address must be non-public
 
     async def _resolve_host(self, host, port, traces=None):
         lan = self._allow_private
-        if _host_blocked(host, lan):
-            raise HostBlockedError()
+        conn = self._connection_lan and not lan and connection_lan_active()
         literal = _normalise_ip(host)
-        if literal is not None and _addr_blocked(literal, lan):
-            raise HostBlockedError()
+        if conn:
+            if literal is None and (is_blocked_host(host) or is_blocked_host(host.rstrip('.'))):
+                raise HostBlockedError()
+            if literal is not None and _conn_addr_blocked(literal, port):
+                raise HostBlockedError()
+        else:
+            if _host_blocked(host, lan):
+                raise HostBlockedError()
+            if literal is not None and _addr_blocked(literal, lan):
+                raise HostBlockedError()
         result = await super()._resolve_host(host, port, traces)
         for entry in result:
+            if conn:
+                if _conn_addr_blocked(entry["host"], port):
+                    logger.warning(f"Outbound host check: {host!r} resolved to a blocked address at connect time")
+                    raise HostBlockedError()
+                continue
             if self._private_only and not is_private_or_loopback_address(entry["host"]):
                 logger.warning(f"Outbound host check: {host!r} resolves to a public address, plain http refused")
                 raise HostBlockedError()
@@ -415,14 +723,17 @@ class _CheckedConnector(aiohttp.TCPConnector):
 
 
 def _SSRFSafeConnector(*, allow_private: bool = False, endpoint_blocked=None,
-                       private_only: bool = False, **kwargs):
+                       private_only: bool = False, connection_lan: bool = False, **kwargs):
     """Create a TCPConnector that validates resolved IPs against the SSRF blocklist.
 
     allow_private switches to the LAN policy (loopback and private addresses
     allowed, link-local, metadata and unspecified still blocked), for a hook a
     superadmin marked as reaching a self-hosted receiver. private_only (for plain
     http) additionally refuses any destination that resolves to a public address.
+    connection_lan (a user connection whose owner may use it) lets an (address, port) that
+    CONNECTION_LAN_ALLOW lists through, for every dial of the connector: a redirect or a sub-request
+    to a private address that is not listed stays refused.
     """
-    return _CheckedConnector(resolver=_SSRFSafeResolver(allow_private=allow_private),
+    return _CheckedConnector(resolver=_SSRFSafeResolver(allow_private=allow_private, connection_lan=connection_lan),
                              allow_private=allow_private, endpoint_blocked=endpoint_blocked,
-                             private_only=private_only, **kwargs)
+                             private_only=private_only, connection_lan=connection_lan, **kwargs)

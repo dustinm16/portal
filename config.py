@@ -66,6 +66,16 @@ class Config:
     # The portal's own listening ports are refused whatever is listed.
     WEBHOOK_LOCAL_ALLOW: str = os.getenv("WEBHOOK_LOCAL_ALLOW", "")
 
+    # Devices on a private network that a connection (SSH, SFTP, web interface, Proxmox, ...) may reach
+    # although the default policy refuses every private address: IP addresses or CIDR networks, each
+    # optionally with :port (an IPv6 one in brackets when a port is given), comma or space separated.
+    # Only private-use ranges are accepted (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10,
+    # fc00::/7), nothing broader than /8 (IPv4) or /48 (IPv6); other entries are ignored with a
+    # warning at start. Empty by default: private addresses stay refused. Loopback, link-local,
+    # multicast, metadata addresses and every address of this host are refused whatever is listed.
+    # Only an administrator can save such a connection. Read when the portal starts.
+    CONNECTION_LAN_ALLOW: str = os.getenv("CONNECTION_LAN_ALLOW", "")
+
     # Opt-in: temporarily block clients that probe for files the portal never
     # serves (.env, .git/config, *.php, ...) after this many hits. 0 (the
     # default) leaves it off. Blocks are per IP, so a shared NAT is blocked

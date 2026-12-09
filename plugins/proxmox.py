@@ -33,11 +33,14 @@ class ProxmoxAPI:
         port: int = 8006,
         verify_ssl: bool = False,
         timeout: int = 30,
-        restrict_hosts: bool = False
+        restrict_hosts: bool = False,
+        connection_lan: bool = False
     ):
         # restrict_hosts: user-supplied target, apply the outbound host policy
         # at connect time (admin-defined services may target local hosts).
         self.restrict_hosts = restrict_hosts
+        # the connection's owner may use CONNECTION_LAN_ALLOW (set by the connection handler only)
+        self.connection_lan = connection_lan
         self.base_url = f"https://{host}:{port}/api2/json"
         self.verify_ssl = verify_ssl
         self.timeout = timeout
@@ -55,7 +58,7 @@ class ProxmoxAPI:
                 ssl_context.verify_mode = ssl.CERT_NONE
 
             if self.restrict_hosts:
-                connector = _SSRFSafeConnector(ssl=ssl_context)
+                connector = _SSRFSafeConnector(ssl=ssl_context, connection_lan=self.connection_lan)
             else:
                 connector = aiohttp.TCPConnector(ssl=ssl_context)
             self._session = aiohttp.ClientSession(connector=connector)
@@ -281,7 +284,8 @@ class ProxmoxPlugin(PluginBase):
             verify_ssl=config.get("verify_ssl", False),
             # _pinned_hosts is only ever set by the user-connection handler
             # (which resets it first, so a stored config cannot supply it)
-            restrict_hosts=bool(config.get("_pinned_hosts"))
+            restrict_hosts=bool(config.get("_pinned_hosts")),
+            connection_lan=bool(config.get("_pinned_hosts")) and bool(config.get("_lan_ok"))
         )
 
     async def handle_websocket(

@@ -1494,6 +1494,11 @@ MIGRATIONS = [
     # stops matching. Adding a column is a catalogue change only. 1.24.0 ignores the column and the table.
     "ALTER TABLE user_connections ADD COLUMN proxy_trusted_fp TEXT DEFAULT NULL",
     "ALTER TABLE user_connections ADD COLUMN proxy_trusted_by INTEGER DEFAULT NULL",
+    # LAN targets for connections (1.29.0). A fingerprint of the host, port and URLs of a connection, stored
+    # only by a save of an administrator with a full-scope credential that needed CONNECTION_LAN_ALLOW
+    # (host_check.lan_target_fingerprint). A dial may use the list only while it matches the current target.
+    # Existing rows have no mark. Adding a column is a catalogue change only; 1.28 ignores it.
+    "ALTER TABLE user_connections ADD COLUMN lan_approved_fp TEXT DEFAULT NULL",
     # A recipient's "Continue" on the first-open notice of a shared web connection, per viewer and
     # connection, bound to the target fingerprint (a changed target asks again).
     """CREATE TABLE IF NOT EXISTS proxy_share_notice (
@@ -4788,6 +4793,14 @@ class Database:
                WHERE id = ? AND user_id = ?""",
             values
         )
+        await self.conn.commit()
+        return cursor.rowcount > 0
+
+    async def set_connection_lan_approval(self, uuid: str, fingerprint: Optional[str]) -> bool:
+        """Store (or with None clear) the LAN approval mark of a connection. Not a field of
+        USER_CONNECTION_UPDATE_FIELDS on purpose: no request body can reach it."""
+        cursor = await self.conn.execute(
+            "UPDATE user_connections SET lan_approved_fp = ? WHERE uuid = ?", (fingerprint, uuid))
         await self.conn.commit()
         return cursor.rowcount > 0
 
