@@ -4,7 +4,8 @@
  * Pure functions (no DOM access) so they can be tested under Node:
  * key sequences for the bar, sticky Ctrl/Alt handling, telling terminal
  * generated data from key input, paste cleaning and the multi-line paste
- * check, the bar's default visibility and the font size limits.
+ * check, the bar's default visibility, the font size limits, and telling a
+ * pinch zoom from the scale the page rests at.
  */
 (function (root, factory) {
     if (typeof module === 'object' && module.exports) {
@@ -20,6 +21,9 @@
     var FONT_MIN = 8;
     var FONT_MAX = 28;
     var FONT_DEFAULT = 14;
+    var PINCH_TOLERANCE = 1.01;
+    var WINDOW_CHANGE = 0.05;
+    var TOUCH_SCALE_MAX = 3;
 
     /**
      * Sequence a terminal sends for an arrow key. Applications such as vim and
@@ -144,6 +148,43 @@
         return Math.min(FONT_MAX, Math.max(FONT_MIN, n));
     }
 
+    /**
+     * The scale the page rests at, and whether it is pinch zoomed now. A phone's
+     * "desktop site" mode rests well below 1, so the resting scale is the
+     * smallest one seen. It starts over when the window itself changes (rotation,
+     * split screen): scale times visual width is the width on screen, which
+     * neither pinch zoom nor the on-screen keyboard changes. previous is the
+     * result of the last call, or null.
+     */
+    function viewportState(previous, scale, width) {
+        var now = scale > 0 ? scale : 1;
+        var screenWidth = width > 0 ? width * now : 0;
+        var resting = now;
+        if (previous) {
+            var changed = screenWidth && previous.screenWidth &&
+                Math.abs(screenWidth - previous.screenWidth) > previous.screenWidth * WINDOW_CHANGE;
+            if (!changed) {
+                resting = Math.min(previous.resting, now);
+                screenWidth = previous.screenWidth || screenWidth;
+            }
+        }
+        return { resting: resting, screenWidth: screenWidth, zoomed: now > resting * PINCH_TOLERANCE };
+    }
+
+    /**
+     * How much to enlarge the controls so they keep their size on screen: only
+     * on a touch device that rests below 1:1.
+     */
+    function touchScale(restingScale, coarsePointer) {
+        if (!coarsePointer || !(restingScale > 0) || restingScale >= 0.99) return 1;
+        return Math.min(TOUCH_SCALE_MAX, 1 / restingScale);
+    }
+
+    /** Font size for a user who has not chosen one. */
+    function defaultFontSize(scale) {
+        return clampFontSize(FONT_DEFAULT * (scale > 1 ? scale : 1));
+    }
+
     return {
         FONT_MIN: FONT_MIN,
         FONT_MAX: FONT_MAX,
@@ -155,6 +196,9 @@
         countLines: countLines,
         pasteNeedsConfirm: pasteNeedsConfirm,
         keybarVisible: keybarVisible,
-        clampFontSize: clampFontSize
+        clampFontSize: clampFontSize,
+        viewportState: viewportState,
+        touchScale: touchScale,
+        defaultFontSize: defaultFontSize
     };
 });

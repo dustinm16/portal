@@ -13,6 +13,10 @@ let refit = function () {};
 // the one-shot prompts (password, press any key to reconnect) all see it.
 const inputListeners = [];
 const keyMods = { ctrl: false, alt: false };
+let viewport = null;        // TermKeys.viewportState of the last look at the visual viewport
+let touchScale = 1;         // above 1 on a phone in "desktop site" mode
+let fontChosen = false;     // the user picked a text size, so the default no longer applies
+let refocusing = false;     // the keyboard button is moving the focus away and back
 
 const STORAGE_KEYBAR = 'portal.terminal.keybar';
 const STORAGE_FONT = 'portal.terminal.fontsize';
@@ -36,6 +40,8 @@ function onInput(fn) {
 }
 
 function emitInput(data) {
+    // The keyboard button's blur and focus are not a change the program should hear about.
+    if (refocusing && (data === '\x1b[I' || data === '\x1b[O')) return;
     // Focus reports and replies to queries are sent by the terminal itself, not
     // typed: they pass through untouched and leave an armed Ctrl or Alt alone.
     let out = data;
@@ -53,10 +59,14 @@ function initTerminal(serviceId, wsPath) {
     currentServiceId = serviceId;
     currentWsPath = wsPath;
 
+    const storedFont = storageGet(STORAGE_FONT);
+    fontChosen = !!storedFont;
+    readViewport();
+
     // Create terminal instance
     term = new Terminal({
         cursorBlink: true,
-        fontSize: TermKeys.clampFontSize(storageGet(STORAGE_FONT) || TermKeys.FONT_DEFAULT),
+        fontSize: storedFont ? TermKeys.clampFontSize(storedFont) : TermKeys.defaultFontSize(touchScale),
         fontFamily: '"Cascadia Code", "Fira Code", "Monaco", "Consolas", monospace',
         theme: {
             background: '#0d1117',
@@ -107,6 +117,7 @@ function initTerminal(serviceId, wsPath) {
         sendResize();
     }, 100);
     window.addEventListener('resize', refit);
+    window.addEventListener('load', syncViewport);   // the scale may not have settled yet
     syncViewport();
 
     // Handle terminal input
@@ -146,6 +157,7 @@ function setKeybar(visible, remember) {
 }
 
 function setFontSize(size) {
+    fontChosen = true;
     const next = TermKeys.clampFontSize(size);
     if (next === term.options.fontSize) return;
     term.options.fontSize = next;
@@ -154,10 +166,29 @@ function setFontSize(size) {
     sendResize();
 }
 
+function coarsePointer() {
+    return !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+}
+
+/** Note the resting scale, and size the controls and the default text for it. */
+function readViewport() {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    viewport = TermKeys.viewportState(viewport, vv.scale, vv.width);
+    const next = TermKeys.touchScale(viewport.resting, coarsePointer());
+    if (next === touchScale) return;
+    touchScale = next;
+    document.documentElement.style.setProperty('--touch-scale', String(next));
+    document.body.classList.toggle('touch-scaled', next > 1);
+    if (term && !fontChosen) term.options.fontSize = TermKeys.defaultFontSize(next);
+}
+
 /** Keep the page the size of what is visible when the on-screen keyboard is open. */
 function syncViewport() {
     const vv = window.visualViewport;
-    if (!vv || vv.scale > 1.01) return;
+    if (!vv) return;
+    readViewport();
+    if (viewport.zoomed) return;    // pinch zoom: leave the page and the terminal size alone
     const style = document.documentElement.style;
     style.setProperty('--vv-height', vv.height + 'px');
     style.setProperty('--vv-top', vv.offsetTop + 'px');
@@ -183,6 +214,21 @@ function toggleModifier(name) {
 /** Does the terminal's input box have the focus (is the on-screen keyboard meant to be open)? */
 function termHasFocus() {
     return !!(term && term.textarea && document.activeElement === term.textarea);
+}
+
+/**
+ * A phone opens its keyboard for a focus made during a tap, not for the one the page made when it
+ * loaded: take the focus away and give it back inside the tap.
+ */
+function raiseKeyboard() {
+    if (!term || !term.textarea) return;
+    refocusing = true;
+    try {
+        term.textarea.blur();
+        term.focus();
+    } finally {
+        refocusing = false;
+    }
 }
 
 // Whether a key bar tap should hand the focus back to the terminal afterwards.
@@ -246,8 +292,7 @@ async function pasteFromClipboard() {
 function initKeybar() {
     const bar = document.getElementById('keybar');
     if (!bar) return;
-    const coarse = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
-    setKeybar(TermKeys.keybarVisible(storageGet(STORAGE_KEYBAR), coarse), false);
+    setKeybar(TermKeys.keybarVisible(storageGet(STORAGE_KEYBAR), coarsePointer()), false);
 
     const toggle = document.getElementById('keybar-toggle');
     toggle.addEventListener('click', () => {
@@ -268,6 +313,10 @@ function initKeybar() {
         if (!btn) return;
         const hadFocus = barRefocus !== null ? barRefocus : termHasFocus();
         barRefocus = null;
+        if (btn.dataset.action === 'keyboard') {
+            raiseKeyboard();
+            return;
+        }
         if (btn.dataset.mod) {
             toggleModifier(btn.dataset.mod);
         } else if (btn.dataset.key) {

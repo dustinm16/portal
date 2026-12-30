@@ -6,6 +6,8 @@ a fake xterm Terminal and a fake WebSocket, using the key bar buttons parsed
 from the real terminal.html. Node is needed for the second half; without it
 that part is reported as skipped.
 
+The layout in a real browser is tests/test_keybar_browser.py.
+
 Run: venv/bin/python tests/test_keybar.py
 """
 
@@ -25,7 +27,7 @@ TERMINAL_JS = (STATIC / "js" / "terminal.js").read_text()
 # ---- static: markup, versions, defaults ------------------------------------
 assert re.search(r'/static/js/terminal\.js\?v=(\d+)', HTML), "terminal.js must carry a version"
 assert int(re.search(r'/static/js/terminal\.js\?v=(\d+)', HTML).group(1)) >= 4
-assert "/static/js/terminal-keybar.js?v=2" in HTML
+assert "/static/js/terminal-keybar.js?v=3" in HTML
 assert "/static/js/hostkey.js?v=1" in HTML, "the host-key prompt must keep loading"
 # the helpers load before the terminal script that uses them
 assert HTML.index("terminal-keybar.js") < HTML.index("/static/js/terminal.js")
@@ -47,7 +49,7 @@ bar = re.search(r'<div class="keybar".*?</div>', HTML, re.S).group(0)
 buttons = re.findall(r"<button\b[^>]*>.*?</button>", bar, re.S)
 assert "onclick" not in bar
 labels = [re.sub(r"<[^>]+>", "", b).strip() for b in buttons]
-for needed in ("Esc", "Tab", "Ctrl", "Alt", "|", "~", "/", "Paste", "A-", "A+"):
+for needed in ("Esc", "Tab", "Ctrl", "Alt", "Keyboard", "|", "~", "/", "Paste", "A-", "A+"):
     assert needed in labels, (needed, labels)
 for direction in ("left", "right", "up", "down"):
     assert f'data-key="{direction}"' in bar, direction
@@ -56,8 +58,8 @@ for direction in ("left", "right", "up", "down"):
 for page in STATIC.glob("*.html"):
     text = page.read_text()
     if "js/terminal.js" in text:
-        assert "js/terminal.js?v=7" in text, page.name
-        assert "js/terminal-keybar.js?v=2" in text, page.name
+        assert "js/terminal.js?v=8" in text, page.name
+        assert "js/terminal-keybar.js?v=3" in text, page.name
 
 # storage access is guarded, no external code, host-key flow untouched
 assert TERMINAL_JS.count("localStorage") == 2
@@ -92,6 +94,7 @@ class El {
   getAttribute(k) { return this.attrs[k]; }
   closest() { return this; }
   focus() { this.focused++; }
+  blur() { this.blurred = (this.blurred || 0) + 1; }
   querySelectorAll(sel) { return sel === '[data-mod]' ? this.children.filter(c => c.dataset.mod) : []; }
   fire(t, ev) { (this.handlers[t] || []).forEach(h => h(Object.assign({ target: this, preventDefault() {} }, ev))); }
 }
@@ -134,7 +137,8 @@ function build(opts) {
     matchMedia: q => ({ matches: !!opts.coarse && q === '(pointer: coarse)' }),
     addEventListener() {},
     location: { replaced: [], replace(u) { this.replaced.push(u); } },
-    visualViewport: opts.noViewport ? undefined : { height: 500, offsetTop: 0, scale: 1, addEventListener() {} },
+    visualViewport: opts.noViewport ? undefined : Object.assign({ height: 500, offsetTop: 0, scale: 1, handlers: [],
+      addEventListener(t, fn) { if (t === 'resize') this.handlers.push(fn); } }, opts.viewport),
     localStorage: opts.brokenStorage ? { getItem() { throw new Error('blocked'); }, setItem() { throw new Error('blocked'); } }
       : { getItem: k => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = String(v); } },
   };
@@ -162,7 +166,8 @@ function build(opts) {
   vm.runInContext("initTerminal('svc', '/ws/x');", ctx);
   const ws = sockets[0];
   const p_term_focus_calls = () => (vm.runInContext('term', ctx).focusCalls || 0);
-  return { term() { return vm.runInContext('term', ctx); }, els, ctx, ws, sockets, pasted, termListeners, store, style, body: bodyCls,
+  return { viewport(fields) { Object.assign(win.visualViewport, fields); win.visualViewport.handlers.forEach(h => h()); },
+           textarea, term() { return vm.runInContext('term', ctx); }, els, ctx, ws, sockets, pasted, termListeners, store, style, body: bodyCls,
            click(label) { const b = els['keybar'].children.find(c => c.label === label); if (!b) throw new Error('no button ' + label); els['keybar'].fire('click', { target: b }); },
            mousedown(label) { const b = els['keybar'].children.find(c => c.label === label); els['keybar'].fire('mousedown', { target: b }); },
            blur() { ctx.document.activeElement = null; },
@@ -371,6 +376,45 @@ async function main() {
   p = build({ coarse: true, noViewport: true });
   check('no visualViewport: page still starts', !!p.ws);
 
+  // --- "desktop site" on a phone: rests far below 1:1 ---
+  const desk = { scale: 0.42, width: 980, height: 2176 };
+  p = build({ coarse: true, viewport: desk });
+  check('desktop site: controls are enlarged', p.body.classList.contains('touch-scaled') && Math.abs(Number(p.style.props['--touch-scale']) - 1 / 0.42) < 1e-9, p.style.props['--touch-scale']);
+  check('desktop site: the default font is larger and not stored', p.term().options.fontSize === 28 && !('portal.terminal.fontsize' in p.store), p.term().options.fontSize);
+  p.viewport({ scale: 0.8, width: 514.5, height: 1142 });
+  check('pinch zoom leaves the page height alone', p.style.props['--vv-height'] === '2176px', p.style.props['--vv-height']);
+  p.viewport({ scale: 0.42, width: 980, height: 1197, offsetTop: 40 });
+  check('keyboard at the resting scale: height and offset follow', p.style.props['--vv-height'] === '1197px' && p.style.props['--vv-top'] === '40px', JSON.stringify(p.style.props));
+  p.viewport({ scale: 0.933, width: 980.7, height: 440, offsetTop: 0 });   // rotated to landscape
+  check('rotation is not a pinch', p.style.props['--vv-height'] === '440px', p.style.props['--vv-height']);
+  check('rotation: the default font follows the new scale', p.term().options.fontSize === 15, p.term().options.fontSize);
+  p = build({ coarse: true, viewport: desk, storage: { 'portal.terminal.fontsize': '19' } });
+  check('desktop site: a stored font size wins', p.term().options.fontSize === 19);
+  p = build({ coarse: true, viewport: desk, brokenStorage: true });
+  p.click('A-'); p.viewport({ scale: 0.933, width: 980.7, height: 440 });
+  check('a chosen size survives a rotation even with storage blocked', p.term().options.fontSize === 27, p.term().options.fontSize);
+  p = build({ coarse: false, viewport: desk });
+  check('a mouse device is never scaled', !p.body.classList.contains('touch-scaled') && !('--touch-scale' in p.style.props) && p.term().options.fontSize === 14);
+  p = build({ coarse: true, viewport: { width: 412 } });
+  check('phone at device width is not scaled', !p.body.classList.contains('touch-scaled') && !('--touch-scale' in p.style.props) && p.term().options.fontSize === 14);
+  p.viewport({ scale: 1.5, width: 274.7, height: 333 });
+  check('phone at device width: pinch zoom leaves the height alone', p.style.props['--vv-height'] === '500px', p.style.props['--vv-height']);
+
+  // --- the keyboard button ---
+  p = build({ coarse: true });
+  p.click('Ctrl');
+  let focusBefore = p.focusCalls();
+  p.mousedown('Keyboard'); p.click('Keyboard');
+  check('Keyboard blurs the input field and focuses it again', p.textarea.blurred === 1 && p.focusCalls() === focusBefore + 1, [p.textarea.blurred, p.focusCalls() - focusBefore]);
+  check('Keyboard sends nothing and leaves Ctrl armed', p.sent().length === 0 && p.els['keybar'].children.find(c => c.label === 'Ctrl').attrs['aria-pressed'] === 'true', JSON.stringify(p.sent()));
+  p = build({ coarse: true });
+  p.blur(); focusBefore = p.focusCalls();
+  p.mousedown('Keyboard'); p.click('Keyboard');
+  check('Keyboard focuses a field that had lost the focus, once', p.focusCalls() === focusBefore + 1, p.focusCalls() - focusBefore);
+  p.textarea.blur = () => p.soft('\x1b[O');
+  p.click('Keyboard'); p.soft('\x1b[O');
+  check('only the reports of the button itself are dropped', JSON.stringify(p.sent()) === JSON.stringify(['\x1b[O']), JSON.stringify(p.sent()));
+
   // --- hiding the bar clears an armed modifier ---
   p = build({ coarse: true });
   p.click('Ctrl'); p.els['keybar-toggle'].fire('click', {}); p.soft('c');
@@ -441,6 +485,23 @@ t('visible: touch default', K.keybarVisible(null, true) === true && K.keybarVisi
 t('visible: stored choice wins', K.keybarVisible('1', false) === true && K.keybarVisible('0', true) === false);
 t('visible: junk stored value falls back', K.keybarVisible('x', true) === true && K.keybarVisible('x', false) === false);
 t('font clamp', K.clampFontSize(3) === 8 && K.clampFontSize(99) === 28 && K.clampFontSize('16') === 16 && K.clampFontSize('x') === 14 && K.clampFontSize(null) === 8);
+// pinch zoom against the resting scale
+let v = K.viewportState(null, 1, 412);
+t('viewport: first look is not zoomed', v.resting === 1 && !v.zoomed);
+t('viewport: 1% above the resting scale is not a pinch', !K.viewportState(v, 1.009, 408.3).zoomed);
+t('viewport: more than 1% above it is', K.viewportState(v, 1.02, 403.9).zoomed);
+v = K.viewportState(null, 0.42, 980);
+let z = K.viewportState(v, 0.9, 457.3);
+t('viewport: desktop site, a zoom below 1:1 is a pinch', z.zoomed && z.resting === 0.42);
+t('viewport: and zooming back is not', !K.viewportState(z, 0.42, 980).zoomed);
+let late = K.viewportState(K.viewportState(null, 0.9, 457.3), 0.42, 980);
+t('viewport: the smallest scale seen wins', late.resting === 0.42 && !late.zoomed);
+let turned = K.viewportState(v, 0.933, 980.7);
+t('viewport: rotation starts over', turned.resting === 0.933 && !turned.zoomed);
+t('viewport: no width reported', K.viewportState(K.viewportState(null, 1), 1.5).zoomed && !K.viewportState(null, undefined).zoomed);
+t('touch scale: only a touch device resting below 1', K.touchScale(0.42, false) === 1 && K.touchScale(1, true) === 1 && K.touchScale(0.995, true) === 1 && K.touchScale(undefined, true) === 1);
+t('touch scale: the inverse of the resting scale, at most 3', Math.abs(K.touchScale(0.42, true) - 1 / 0.42) < 1e-9 && K.touchScale(0.2, true) === 3);
+t('default font size', K.defaultFontSize(1) === 14 && K.defaultFontSize(1.5) === 21 && K.defaultFontSize(2.4) === 28 && K.defaultFontSize() === 14);
 console.log('RESULTS=' + JSON.stringify(out));
 '''
 

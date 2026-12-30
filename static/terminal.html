@@ -22,6 +22,8 @@
             right: 0;
             top: var(--vv-top, 0px);
             height: var(--vv-height, 100vh);
+            /* portal.css gives body min-height: 100vh, which would win over the height */
+            min-height: 0;
         }
         @supports (height: 100dvh) {
             body.terminal-page { height: var(--vv-height, 100dvh); }
@@ -130,6 +132,34 @@
         .shell-selector:hover {
             border-color: var(--accent-blue, #58a6ff);
         }
+        /* A phone in "desktop site" mode draws the page far below 1:1. terminal.js then sets
+           --touch-scale and this class, so the controls stay finger sized on screen. */
+        body.touch-scaled .keybar button {
+            min-width: calc(2.75rem * var(--touch-scale));
+            min-height: calc(2.75rem * var(--touch-scale));
+            padding: 0 calc(0.7rem * var(--touch-scale));
+            font-size: calc(0.9rem * var(--touch-scale));
+        }
+        body.touch-scaled .terminal-header { flex-wrap: wrap; gap: 0.5rem; }
+        body.touch-scaled .terminal-controls { flex-wrap: wrap; }
+        body.touch-scaled .terminal-controls .btn {
+            min-width: calc(2.75rem * var(--touch-scale));
+            min-height: calc(2.75rem * var(--touch-scale));
+            padding: 0.75rem;
+        }
+        body.touch-scaled .terminal-controls .btn svg {
+            width: calc(1rem * var(--touch-scale));
+            height: calc(1rem * var(--touch-scale));
+        }
+        body.touch-scaled .shell-selector {
+            width: auto;    /* portal.css makes a select as wide as its line */
+            min-height: calc(2.75rem * var(--touch-scale));
+            font-size: calc(0.75rem * var(--touch-scale));
+        }
+        body.touch-scaled .connection-status { font-size: calc(0.75rem * var(--touch-scale)); }
+        /* Without pinch zoom on the input field Android does not zoom towards it when the keyboard
+           opens; that zoom would look like a pinch and leave the key bar under the keyboard. */
+        body.touch-scaled .xterm-helper-textarea { touch-action: pan-x pan-y; }
     </style>
 </head>
 <body class="terminal-page">
@@ -178,6 +208,7 @@
         <button type="button" tabindex="-1" data-key="down" aria-label="Down">&darr;</button>
         <button type="button" tabindex="-1" data-key="up" aria-label="Up">&uarr;</button>
         <button type="button" tabindex="-1" data-key="right" aria-label="Right">&rarr;</button>
+        <button type="button" tabindex="-1" data-action="keyboard" title="Show the on-screen keyboard" aria-label="Show the on-screen keyboard">Keyboard</button>
         <button type="button" tabindex="-1" data-text="|">|</button>
         <button type="button" tabindex="-1" data-text="~">~</button>
         <button type="button" tabindex="-1" data-text="/">/</button>
@@ -202,8 +233,8 @@
     <script src="/static/vendor/xterm-addon-fit/xterm-addon-fit.js?v=0.8.0"></script>
     <script src="/static/js/portal.js?v=53"></script>
     <script src="/static/js/hostkey.js?v=1"></script>
-    <script src="/static/js/terminal-keybar.js?v=2"></script>
-    <script src="/static/js/terminal.js?v=7"></script>
+    <script src="/static/js/terminal-keybar.js?v=3"></script>
+    <script src="/static/js/terminal.js?v=8"></script>
     <script>
         // Initialize terminal with service ID and WS path from server
         const serviceId = '{{SERVICE_ID}}';

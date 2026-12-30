@@ -34,7 +34,7 @@ check("the banner is shown only when the connected frame says recording is true"
 check("the banner is hidden at every connect and on close",
       re.search(r"function connect\(\) \{\s*updateStatus\('connecting', 'Connecting\.\.\.'\);\s*setRecordingBanner\(false\)", term_js)
       and re.search(r"ws\.onclose = \(event\) => \{\s*updateStatus\('disconnected', 'Disconnected'\);\s*setRecordingBanner\(false\)", term_js))
-check("terminal.html loads terminal.js v7", "terminal.js?v=7" in term_html)
+check("terminal.html loads terminal.js v8", "terminal.js?v=8" in term_html)
 
 check("the tab button, its content and the modal exist in admin.html",
       all(x in admin_html for x in ('id="tab-btn-recordings"', 'id="tab-recordings"', 'id="rec-modal"',

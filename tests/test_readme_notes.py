@@ -499,6 +499,8 @@ MOVED_ON_1_24_2 = {"admin.js": 42, "user-connections.js": 63, "push.js": 7, "voi
 MOVED_ON_1_25_0 = {"dashboard.js": 62}
 # ... and in 1.27.0 (the update notice script is loaded by portal.js): the version the pages load now
 MOVED_ON_1_27_0 = {"portal.js": 53}
+# ... and after 1.29.0 (the web terminal on a phone in "desktop site" mode)
+MOVED_ON_AFTER_1_29_0 = {"terminal.js": 8}
 _pages = {p.name: p.read_text(encoding="utf-8") for p in (ROOT / "static").glob("*.html")}
 for js, ver in (("portal.js", 46), ("push.js", 4), ("admin.js", 39), ("chat-notify.js", 1)):
     loaded = {m for t_ in _pages.values() for m in re.findall(rf"/static/js/{re.escape(js)}\?v=(\d+)", t_)}
@@ -538,7 +540,8 @@ _pages20 = {p.name: p.read_text(encoding="utf-8") for p in (ROOT / "static").glo
 for js, ver, now in (("terminal.js", 7, 7), ("recordings-admin.js", 4, 5), ("user-connections.js", 56, 62)):
     loaded = {m for t_ in _pages20.values() for m in re.findall(rf"/static/js/{re.escape(js)}\?v=(\d+)", t_)}
     check(f"1.20.0 states {js} as version {ver} and the pages load exactly that",
-          loaded in ({str(ver)}, {str(MOVED_ON_1_22.get(js))}, {str(MOVED_ON_1_23.get(js))}, {str(MOVED_ON_1_24.get(js))}, {str(MOVED_ON_1_24_2.get(js))}), str(loaded))
+          loaded in ({str(ver)}, {str(MOVED_ON_1_22.get(js))}, {str(MOVED_ON_1_23.get(js))}, {str(MOVED_ON_1_24.get(js))}, {str(MOVED_ON_1_24_2.get(js))},
+                     {str(MOVED_ON_AFTER_1_29_0.get(js))}), str(loaded))
 check("api-docs.html and docs/API.md both describe the recordings routes",
       all("/api/recordings" in t_ and "recording_play" in t_ for t_ in ((ROOT / "docs" / "API.md").read_text(), _pages20["api-docs.html"])))
 # --- 1.20.0 notes: voice moderation and the room cap -----------------------------------
@@ -635,7 +638,7 @@ _stated = dict(re.findall(r"`([\w.-]+\.js)` version (\d+)", _static))
 _loaded_all = {}
 for _js in ("terminal.js", "recordings-admin.js", "user-connections.js", "voice.js", "chat-retention.js", "streams.js"):
     _loaded_all[_js] = {m_ for t_ in _pages20.values() for m_ in re.findall(rf"/static/js/{re.escape(_js)}\?v=(\d+)", t_)}
-_moved20 = {"user-connections.js": ("56", "63"), "streams.js": ("49", "54"), "voice.js": ("15", "16"), "chat-retention.js": ("3", "4"), "recordings-admin.js": ("4", "5")}  # stated in 1.20.0, loaded since 1.24.1 (user-connections.js, streams.js), 1.23.0 and 1.24.0 and 1.24.2 (user-connections.js, voice.js, chat-retention.js, recordings-admin.js)
+_moved20 = {"terminal.js": ("7", "8"), "user-connections.js": ("56", "63"), "streams.js": ("49", "54"), "voice.js": ("15", "16"), "chat-retention.js": ("3", "4"), "recordings-admin.js": ("4", "5")}  # stated in 1.20.0, loaded since 1.24.1 (user-connections.js, streams.js), 1.23.0 and 1.24.0 and 1.24.2 (user-connections.js, voice.js, chat-retention.js, recordings-admin.js); terminal.js after 1.29.0
 check("1.20.0: the one Static files bullet states each changed script at the version the pages load (user-connections.js moved on in 1.24.1, streams.js in 1.23.0, 1.24.0 and 1.24.1)",
       all(_loaded_all[j] == {_moved20.get(j, (_stated.get(j),) * 2)[1]} and _stated.get(j) == _moved20.get(j, (_stated.get(j),) * 2)[0] for j in _loaded_all)
       and set(_stated) == set(_loaded_all), f"{_stated} vs {_loaded_all}")
