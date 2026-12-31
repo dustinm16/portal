@@ -2409,8 +2409,8 @@ check("1.28.2: the CHANGELOG entry, the notes file and the index agree (2026-12-
       and _idx1282.index("[1.28.2](v1.28.2.md)") < _idx1282.index("[1.28.1](v1.28.1.md)")
       and "(docs/upgrade-notes/v1.28.2.md)" in _entry1282 and "releases/tag/v1.28.2" in _entry1282 and "Breaking changes:" in _entry1282
       and f"**v1.28.2 - {_title1282}**" in _entry1282, f"{_ver1282} {_top1282}")
-check("1.28.2: the README lists the 1.28.2 notes (then 1.28.1) among the five newest",
-      "- [Upgrade notes for 1.28.2](docs/upgrade-notes/v1.28.2.md)\n- [Upgrade notes for 1.28.1](docs/upgrade-notes/v1.28.1.md)" in _readme_now)
+check("1.28.2: the README links the 1.28.2 notes (1.28.1 has left the list of the five newest with later releases)",
+      "- [Upgrade notes for 1.28.2](docs/upgrade-notes/v1.28.2.md)" in _readme_now)
 _sec1282 = _n1282.split("## Security")[1].split("\n## ")[0] if "## Security" in _n1282 else ""
 _brk1282 = _n1282.split("## Breaking changes")[1].split("\n## ")[0] if "## Breaking changes" in _n1282 else ""
 check("1.28.2: Breaking changes says None and names the deny list text; Security says there is no security fix and the blocked set is unchanged",
@@ -2529,13 +2529,13 @@ _top1290 = re.search(r"^## \[(\d+\.\d+\.\d+)\][^\n]*- (\d{4}-\d\d-\d\d)$", _chg1
 _idx1290 = (ROOT / "docs" / "upgrade-notes" / "README.md").read_text(encoding="utf-8")
 _entry1290 = _chg1290.split("## [1.29.0]")[1].split("## [1.28.4]")[0] if "## [1.29.0]" in _chg1290 else ""
 _title1290 = "connections can reach private devices that the host's owner lists in CONNECTION_LAN_ALLOW (off by default)"
-check("1.29.0: VERSION, the top CHANGELOG entry, the notes file and the index agree (1.29.0, 2026-12-09, Breaking changes and both links)",
-      _ver1290 == "1.29.0" and _top1290 is not None and _top1290.group(1) == "1.29.0" and _top1290.group(2) == "2026-12-09"
+check("1.29.0: the CHANGELOG entry, the notes file and the index agree (2026-12-09, Breaking changes and both links); VERSION has moved on with later releases",
+      re.search(r"^## \[1\.29\.0\][^\n]*- 2026-12-09$", _chg1290, re.M) is not None
       and f"| [1.29.0](v1.29.0.md) | 2026-12-09 | {_title1290} |" in _idx1290
       and _idx1290.index("[1.29.0](v1.29.0.md)") < _idx1290.index("[1.28.4](v1.28.4.md)")
       and "(docs/upgrade-notes/v1.29.0.md)" in _entry1290 and "releases/tag/v1.29.0" in _entry1290 and "Breaking changes:" in _entry1290
       and f"**v1.29.0 - {_title1290}**" in _entry1290, f"{_ver1290} {_top1290}")
-check("1.29.0: the README lists the 1.29.0 notes first among the five newest",
+check("1.29.0: the README lists the 1.29.0 notes (then 1.28.4) among the five newest",
       "- [Upgrade notes for 1.29.0](docs/upgrade-notes/v1.29.0.md)\n- [Upgrade notes for 1.28.4](docs/upgrade-notes/v1.28.4.md)" in _readme_now)
 _one1290 = _n1290.split("## In one minute")[1].split("\n## ")[0] if "## In one minute" in _n1290 else ""
 _risk1290 = _n1290.split("## What listing a device exposes")[1].split("\n## ")[0] if "## What listing a device exposes" in _n1290 else ""
@@ -2582,6 +2582,59 @@ check("1.29.0: what the notes say about the code is what the code has (default e
 check("1.29.0: the notes and the changelog carry no emoji, no 'quantum-safe' wording, no claim of end-to-end encryption or anonymity, and no unqualified 'safe' or 'secure'",
       not re.search("[\U0001F000-\U0001FFFF\u2600-\u27BF]", _n1290 + _entry1290)
       and not re.search(r"quantum[- ](safe|proof|resistant)|end-to-end encrypt|anonymous|\bsafe\b|\bsecure\b", _n1290 + _entry1290, re.I))
+
+# ---- 1.29.1: the web terminal on a phone (docs/upgrade-notes/v1.29.1.md) ----
+_n1291_path = ROOT / "docs" / "upgrade-notes" / "v1.29.1.md"
+_n1291 = _n1291_path.read_text(encoding="utf-8") if _n1291_path.is_file() else ""
+_heads1291 = re.findall(r"^## (.+)$", _n1291, re.M)
+check("1.29.1: the notes file exists, is titled 'Upgrade notes for 1.29.1', is short, and has In one minute, Known limits, Breaking changes, Security, What to do and Going back to 1.29.0, in the order an operator reads them",
+      _n1291.startswith("# Upgrade notes for 1.29.1\n") and len(_n1291.splitlines()) < 45
+      and _heads1291 == ["In one minute", "Known limits", "Breaking changes", "Security", "What to do", "Going back to 1.29.0"], str(_heads1291))
+_ver1291 = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
+_chg1291 = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+_top1291 = re.search(r"^## \[(\d+\.\d+\.\d+)\][^\n]*- (\d{4}-\d\d-\d\d)$", _chg1291, re.M)
+_idx1291 = (ROOT / "docs" / "upgrade-notes" / "README.md").read_text(encoding="utf-8")
+_entry1291 = _chg1291.split("## [1.29.1]")[1].split("## [1.29.0]")[0] if "## [1.29.1]" in _chg1291 else ""
+_title1291 = 'the web terminal\'s key bar stays on screen on phones, also in "desktop site" mode'
+check("1.29.1: VERSION, the top CHANGELOG entry, the notes file and the index agree (1.29.1, 2026-12-31, Breaking changes and both links)",
+      _ver1291 == "1.29.1" and _top1291 is not None and _top1291.group(1) == "1.29.1" and _top1291.group(2) == "2026-12-31"
+      and f"| [1.29.1](v1.29.1.md) | 2026-12-31 | {_title1291} |" in _idx1291
+      and _idx1291.index("[1.29.1](v1.29.1.md)") < _idx1291.index("[1.29.0](v1.29.0.md)")
+      and "(docs/upgrade-notes/v1.29.1.md)" in _entry1291 and "releases/tag/v1.29.1" in _entry1291 and "Breaking changes:" in _entry1291
+      and f"**v1.29.1 - {_title1291}**" in _entry1291, f"{_ver1291} {_top1291}")
+check("1.29.1: the README lists the 1.29.1 notes first among the five newest",
+      "- [Upgrade notes for 1.29.1](docs/upgrade-notes/v1.29.1.md)\n- [Upgrade notes for 1.29.0](docs/upgrade-notes/v1.29.0.md)" in _readme_now)
+_lim1291 = _n1291.split("## Known limits")[1].split("\n## ")[0] if "## Known limits" in _n1291 else ""
+_sec1291 = _n1291.split("## Security")[1].split("\n## ")[0] if "## Security" in _n1291 else ""
+_brk1291 = _n1291.split("## Breaking changes")[1].split("\n## ")[0] if "## Breaking changes" in _n1291 else ""
+check("1.29.1: the notes say it was checked in an emulated phone browser only, and name the known limits; the changelog says so too",
+      "Not yet tried on a real phone or tablet" in _lim1291 and "emulated phone browser" in _lim1291
+      and "Whether a tap on the keyboard button raises the keyboard on your device is not confirmed" in _lim1291
+      and "below about 400 pixels wide" in _lim1291 and "about 360 pixels without it" in _lim1291
+      and "the paste dialog and the recording banner are not enlarged" in _lim1291
+      and "emulated phone browser" in _entry1291 and "not yet on a real device" in _entry1291)
+check("1.29.1: pinch zoom is not claimed as a fix (1.29.0 did not resize on it either); a rotation or resize while zoomed in is said to settle on zooming out",
+      all("no longer resizes the terminal" not in t and "Pinch zoom leaves the terminal size alone" in t
+          and "the height settles when you zoom back out" in t for t in (_n1291, _entry1291)))
+check("1.29.1: the known limits say that the key bar is wider than the screen and which keys need a swipe; the changelog says so too",
+      all("swipe it sideways" in t and "narrower than about 410 pixels" in t and "right arrow" in t
+          and "`|`, `~`, `/`, Paste, A- and A+" in t for t in (_lim1291, _entry1291)))
+check("1.29.1: Breaking changes says None; Security says no vulnerability is fixed; nothing to do beyond the usual update",
+      _brk1291.strip() == "None." and "No vulnerability is fixed" in _sec1291
+      and "no vulnerability is fixed" in _entry1291 and "None." in _entry1291.split("Breaking changes:")[1]
+      and "Nothing beyond the usual update" in _n1291)
+_page1291 = (ROOT / "static" / "terminal.html").read_text(encoding="utf-8")
+_js1291 = (ROOT / "static" / "js" / "terminal.js").read_text(encoding="utf-8")
+_bar1291 = (ROOT / "static" / "js" / "terminal-keybar.js").read_text(encoding="utf-8")
+check("1.29.1: what the notes say about the code is what the code has (script versions, no minimum height, the keyboard button on touch screens, the enlargement, a chosen text size wins)",
+      "terminal.js?v=8" in _page1291 and "terminal-keybar.js?v=3" in _page1291 and "min-height: 0;" in _page1291
+      and 'id="keyboard-button"' in _page1291 and "#keyboard-button { display: none; }" in _page1291
+      and "body.touch-scaled .keybar button" in _page1291 and "function touchScale(" in _bar1291 and "function viewportState(" in _bar1291
+      and "if (term && !fontChosen)" in _js1291
+      and "`terminal.js` version 8" in _entry1291 and "`terminal-keybar.js` version 3" in _entry1291)
+check("1.29.1: the notes and the changelog carry no emoji, no 'quantum-safe' wording and no claim of end-to-end encryption or anonymity",
+      not re.search("[\U0001F000-\U0001FFFF\u2600-\u27BF]", _n1291 + _entry1291)
+      and not re.search(r"quantum[- ](safe|proof|resistant)|end-to-end encrypt|anonymous", _n1291 + _entry1291, re.I))
 
 if failures:
     print(f"\ntest_readme_notes: {len(failures)} FAILED: " + "; ".join(failures))

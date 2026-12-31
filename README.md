@@ -441,7 +441,7 @@ All pictures are taken from a throwaway demo instance with made-up members and a
 <table>
 <tr>
 <td valign="top" width="60%"><img src="docs/screenshots/hostkey-prompt.png" alt="Host key prompt" width="100%"><br><em>Host key check — the fingerprint is shown and must be accepted before the first connection</em></td>
-<td valign="top" width="40%"><img src="docs/screenshots/terminal-keybar.png" alt="Terminal key bar" width="240"><br><em>Mobile terminal — key bar with Esc, Tab, Ctrl, Alt and arrows</em></td>
+<td valign="top" width="40%"><img src="docs/screenshots/terminal-keybar.png" alt="Terminal key bar" width="240"><br><em>Mobile terminal — key bar with Esc, Tab, Ctrl, Alt and arrows; swipe it sideways for the rest</em></td>
 </tr>
 </table>
 
@@ -679,11 +679,11 @@ The upgrade notes below explain each release in detail, including how to go back
 
 Every release has its own page that says what changes and what to do before and after the upgrade (and, from 1.14.0 on, how to go back). The index lists all of them, newest first: [docs/upgrade-notes/](docs/upgrade-notes/README.md). The five newest:
 
+- [Upgrade notes for 1.29.1](docs/upgrade-notes/v1.29.1.md)
 - [Upgrade notes for 1.29.0](docs/upgrade-notes/v1.29.0.md)
 - [Upgrade notes for 1.28.4](docs/upgrade-notes/v1.28.4.md)
 - [Upgrade notes for 1.28.3](docs/upgrade-notes/v1.28.3.md)
 - [Upgrade notes for 1.28.2](docs/upgrade-notes/v1.28.2.md)
-- [Upgrade notes for 1.28.1](docs/upgrade-notes/v1.28.1.md)
 
 If you skip several versions, read every page between your version and the target, oldest first. The list of changes per release is in [CHANGELOG.md](CHANGELOG.md).
 

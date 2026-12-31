@@ -4,6 +4,24 @@ All notable changes to Open Relay Portal are listed here, newest first, in the s
 
 ## Unreleased
 
+## [1.29.1](https://github.com/dustinm16/portal/releases/tag/v1.29.1) - 2026-12-31
+
+**v1.29.1 - the web terminal's key bar stays on screen on phones, also in "desktop site" mode**
+
+- On a phone the web terminal's key bar could end up below the visible edge of the screen, so switching it on seemed to do nothing. The terminal page now shrinks to the visible area, and the bar sits above the browser's toolbar or the on-screen keyboard.
+- In a phone browser's "desktop site" mode the key bar, the header buttons and the default text size are enlarged to finger and reading size. A text size already chosen in that browser is kept.
+- Pinch zoom leaves the terminal size alone, as before. If you rotate the device or resize the window while zoomed in, the height settles when you zoom back out. The terminal is now also refitted when the header grows.
+- Added: a keyboard button in the terminal header on touch devices, which brings up the phone's keyboard. The header buttons on touch devices are more compact and wrap when they do not fit.
+- Static files: `terminal.js` version 8, `terminal-keybar.js` version 3. No server code, schema or setting changed.
+- Verified in an emulated phone browser (headless Chromium) only, not yet on a real device; Safari and Firefox were not tested.
+- Known limits: in normal mobile mode the header takes one more line below about 400 pixels wide with the shell selector shown (about 360 without it); in "desktop site" mode the paste dialog and the recording banner are not enlarged. The key bar is wider than a phone screen: swipe it sideways to reach the rest (`|`, `~`, `/`, Paste, A- and A+ on most phones; in normal mobile mode also the right arrow on phones narrower than about 410 pixels, and the up arrow below about 360).
+- Upgrade: nothing to do beyond the usual update; reload a terminal tab that was already open.
+- Security: no vulnerability is fixed.
+
+Breaking changes: None.
+
+[Upgrade notes](docs/upgrade-notes/v1.29.1.md) | [GitHub release](https://github.com/dustinm16/portal/releases/tag/v1.29.1)
+
 ## [1.29.0](https://github.com/dustinm16/portal/releases/tag/v1.29.0) - 2026-12-09
 
 **v1.29.0 - connections can reach private devices that the host's owner lists in CONNECTION_LAN_ALLOW (off by default)**
