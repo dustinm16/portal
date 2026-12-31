@@ -115,7 +115,6 @@ function initTerminal(serviceId, wsPath) {
     // Connect to service
     connect();
 
-
     // Handle window resize (and the on-screen keyboard, see initKeybar)
     refit = debounce(() => {
         fitAddon.fit();
@@ -306,6 +305,15 @@ function initKeybar() {
         term.focus();
     });
 
+    // In the header, so it is on screen whether or not the key bar is. The
+    // mousedown default would blur the terminal before the click, and the focus
+    // report for that would reach the program.
+    const keyboard = document.getElementById('keyboard-button');
+    if (keyboard) {
+        keyboard.addEventListener('mousedown', e => e.preventDefault());
+        keyboard.addEventListener('click', raiseKeyboard);
+    }
+
     // A tap on a button must not take the focus from the terminal. Note whether
     // the terminal had it: if the user closed the on-screen keyboard it has not,
     // and the tap must not bring the keyboard back.
@@ -319,10 +327,6 @@ function initKeybar() {
         if (!btn) return;
         const hadFocus = barRefocus !== null ? barRefocus : termHasFocus();
         barRefocus = null;
-        if (btn.dataset.action === 'keyboard') {
-            raiseKeyboard();
-            return;
-        }
         if (btn.dataset.mod) {
             toggleModifier(btn.dataset.mod);
         } else if (btn.dataset.key) {

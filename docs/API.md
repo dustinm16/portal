@@ -5071,7 +5071,7 @@ The following endpoints are deprecated and will be removed in a future version. 
 | `/guides` | Connection setup guides for 75+ types (public) |
 | `/docs` | API documentation (public; admin endpoints stripped server-side for non-admins) |
 | `/api-docs` | API documentation (alias for `/docs`) |
-| `/terminal/{id}` | Terminal UI (shell selector for local terminal and SSH user connections; touch key bar with Esc, Tab, sticky Ctrl and Alt, arrows, Keyboard, Paste and text size, shown by default on touch devices only) |
+| `/terminal/{id}` | Terminal UI (shell selector for local terminal and SSH user connections; touch key bar with Esc, Tab, sticky Ctrl and Alt, arrows, Paste and text size, shown by default on touch devices only; on touch devices a header button brings up the on-screen keyboard) |
 | `/vnc/{id}` | VNC viewer |
 | `/spice/{id}` | SPICE viewer |
 | `/proxmox/{id}` | Proxmox management |

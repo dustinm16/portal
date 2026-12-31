@@ -49,10 +49,17 @@ bar = re.search(r'<div class="keybar".*?</div>', HTML, re.S).group(0)
 buttons = re.findall(r"<button\b[^>]*>.*?</button>", bar, re.S)
 assert "onclick" not in bar
 labels = [re.sub(r"<[^>]+>", "", b).strip() for b in buttons]
-for needed in ("Esc", "Tab", "Ctrl", "Alt", "Keyboard", "|", "~", "/", "Paste", "A-", "A+"):
+for needed in ("Esc", "Tab", "Ctrl", "Alt", "|", "~", "/", "Paste", "A-", "A+"):
     assert needed in labels, (needed, labels)
 for direction in ("left", "right", "up", "down"):
     assert f'data-key="{direction}"' in bar, direction
+
+# the keyboard button is in the header (on screen also when the bar is off or scrolled), for touch screens only
+controls = re.search(r'<div class="terminal-controls">.*?</div>\s*</header>', HTML, re.S).group(0)
+kb = re.search(r'<button[^>]*id="keyboard-button"[^>]*>', controls)
+assert kb and 'title="' in kb.group(0) and 'aria-label="' in kb.group(0), "keyboard button with title and aria-label"
+assert re.search(r"#keyboard-button\s*\{\s*display:\s*none", HTML)
+assert re.search(r"@media \(pointer: coarse\)\s*\{\s*#keyboard-button\s*\{\s*display:\s*inline-flex", HTML)
 
 # every page that loads terminal.js carries the bumped version and the helper
 for page in STATIC.glob("*.html"):
@@ -102,7 +109,7 @@ class El {
 function build(opts) {
   const els = {};
   for (const id of ['keybar', 'keybar-toggle', 'paste-dialog', 'paste-text', 'paste-hint', 'paste-send',
-                    'paste-cancel', 'terminal-container', 'connection-status', 'status-text']) els[id] = new El(id);
+                    'paste-cancel', 'terminal-container', 'connection-status', 'status-text', 'keyboard-button']) els[id] = new El(id);
   els['paste-dialog'].hidden = true;
   els['paste-send'].disabled = true;
   els['keybar-toggle'].attrs['aria-pressed'] = 'false';
@@ -415,18 +422,22 @@ async function main() {
   check('zoomed out: the height is published', p.style.props['--vv-height'] === '2176px', p.style.props['--vv-height']);
 
   // --- the keyboard button ---
+  const tapKeyboard = q => { let prevented = false;
+    q.els['keyboard-button'].fire('mousedown', { preventDefault() { prevented = true; } });
+    q.els['keyboard-button'].fire('click', {});
+    return prevented; };
   p = build({ coarse: true });
   p.click('Ctrl');
   let focusBefore = p.focusCalls();
-  p.mousedown('Keyboard'); p.click('Keyboard');
+  check('Keyboard: the tap does not take the focus by itself', tapKeyboard(p));
   check('Keyboard blurs the input field and focuses it again', p.textarea.blurred === 1 && p.focusCalls() === focusBefore + 1, [p.textarea.blurred, p.focusCalls() - focusBefore]);
   check('Keyboard sends nothing and leaves Ctrl armed', p.sent().length === 0 && p.els['keybar'].children.find(c => c.label === 'Ctrl').attrs['aria-pressed'] === 'true', JSON.stringify(p.sent()));
   p = build({ coarse: true });
   p.blur(); focusBefore = p.focusCalls();
-  p.mousedown('Keyboard'); p.click('Keyboard');
+  tapKeyboard(p);
   check('Keyboard focuses a field that had lost the focus, once', p.focusCalls() === focusBefore + 1, p.focusCalls() - focusBefore);
   p.textarea.blur = () => p.soft('\x1b[O');
-  p.click('Keyboard'); p.soft('\x1b[O');
+  tapKeyboard(p); p.soft('\x1b[O');
   check('only the reports of the button itself are dropped', JSON.stringify(p.sent()) === JSON.stringify(['\x1b[O']), JSON.stringify(p.sent()));
 
   // --- hiding the bar clears an armed modifier ---

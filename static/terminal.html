@@ -132,16 +132,26 @@
         .shell-selector:hover {
             border-color: var(--accent-blue, #58a6ff);
         }
+        /* Only a touch screen has a keyboard to bring up. Its header buttons are compact, so that they
+           all fit on a phone; on the narrowest ones they wrap. */
+        #keyboard-button { display: none; }
+        @media (pointer: coarse) {
+            #keyboard-button { display: inline-flex; }
+            .terminal-controls { flex-wrap: wrap; }
+            .terminal-controls .btn { min-width: 2.75rem; padding: 0.75rem; }
+            /* takes the width the others leave; portal.css would make it as wide as its line */
+            .terminal-controls .shell-selector { flex: 1 1 0; width: auto; min-width: 2.75rem; max-width: max-content; }
+        }
         /* A phone in "desktop site" mode draws the page far below 1:1. terminal.js then sets
            --touch-scale and this class, so the controls stay finger sized on screen. */
         body.touch-scaled .keybar button {
-            min-width: calc(2.75rem * var(--touch-scale));
+            /* never so wide that Esc to the right arrow (eight keys) do not fit across the screen */
+            min-width: min(calc(2.75rem * var(--touch-scale)), calc((100vw - 1rem - 7 * 0.35rem) / 8));
             min-height: calc(2.75rem * var(--touch-scale));
-            padding: 0 calc(0.7rem * var(--touch-scale));
+            padding: 0 calc(0.2rem * var(--touch-scale));
             font-size: calc(0.9rem * var(--touch-scale));
         }
         body.touch-scaled .terminal-header { flex-wrap: wrap; gap: 0.5rem; }
-        body.touch-scaled .terminal-controls { flex-wrap: wrap; }
         body.touch-scaled .terminal-controls .btn {
             min-width: calc(2.75rem * var(--touch-scale));
             min-height: calc(2.75rem * var(--touch-scale));
@@ -152,7 +162,7 @@
             height: calc(1rem * var(--touch-scale));
         }
         body.touch-scaled .shell-selector {
-            width: auto;    /* portal.css makes a select as wide as its line */
+            min-width: calc(2.75rem * var(--touch-scale));
             min-height: calc(2.75rem * var(--touch-scale));
             font-size: calc(0.75rem * var(--touch-scale));
         }
@@ -177,6 +187,11 @@
                 <span class="status-dot"></span>
                 <span id="status-text">Connecting...</span>
             </div>
+            <button type="button" class="btn btn-secondary" id="keyboard-button" title="Show the on-screen keyboard" aria-label="Show the on-screen keyboard">
+                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" width="16" height="16" aria-hidden="true">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 6l4-4 4 4M3 10h18a1 1 0 011 1v9a1 1 0 01-1 1H3a1 1 0 01-1-1v-9a1 1 0 011-1zm4 8h10M6 14h.01M10 14h.01M14 14h.01M18 14h.01" />
+                </svg>
+            </button>
             <button type="button" class="btn btn-secondary" id="keybar-toggle" aria-pressed="false" title="Show or hide the key bar">
                 <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" width="16" height="16" aria-hidden="true">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 7h18a1 1 0 011 1v8a1 1 0 01-1 1H3a1 1 0 01-1-1V8a1 1 0 011-1zm4 7h10M6 10h.01M10 10h.01M14 10h.01M18 10h.01" />
@@ -208,7 +223,6 @@
         <button type="button" tabindex="-1" data-key="down" aria-label="Down">&darr;</button>
         <button type="button" tabindex="-1" data-key="up" aria-label="Up">&uarr;</button>
         <button type="button" tabindex="-1" data-key="right" aria-label="Right">&rarr;</button>
-        <button type="button" tabindex="-1" data-action="keyboard" title="Show the on-screen keyboard" aria-label="Show the on-screen keyboard">Keyboard</button>
         <button type="button" tabindex="-1" data-text="|">|</button>
         <button type="button" tabindex="-1" data-text="~">~</button>
         <button type="button" tabindex="-1" data-text="/">/</button>

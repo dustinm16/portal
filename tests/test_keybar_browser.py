@@ -10,10 +10,11 @@ browser's own page scale.
 
 What it proves: the key bar ends at the bottom of the visual viewport; pinch zoom does not resize the terminal, also
 when the window is rotated or resized or the page is reloaded while zoomed in; rotating the phone is not taken for a
-pinch; in desktop-site mode the key bar and header buttons are at least 40px on screen and
-the default text is larger without being stored; device-width and desktop-with-mouse metrics are the ones before the
-change; the arrows send their sequences on real touch taps; the keyboard button blurs and refocuses the input field and
-sends nothing. It cannot prove that a real phone raises its keyboard, or Android's zoom towards a focused field.
+pinch; in desktop-site mode the key bar and header buttons are at least 40px on screen at 412px (at 320px the key bar
+buttons are about 37px wide, so that Esc to the right arrow fit) and the default text is larger without being stored;
+the device-width key bar and the whole desktop-with-mouse page keep their metrics; the header controls are inside the
+screen at 320, 360 and 412px; the arrows send their sequences on real touch taps; the header's keyboard button is shown
+on touch screens only, blurs and refocuses the input field and sends nothing. It cannot prove that a real phone raises its keyboard, or Android's zoom towards a focused field.
 
 Run: PLAYWRIGHT_BROWSERS_PATH=... REQUIRE_BROWSER=1 <venv with playwright>/bin/python tests/test_keybar_browser.py
 """
@@ -85,6 +86,7 @@ BUTTONS = """(selector) => [...document.querySelectorAll(selector)].filter(b => 
 })"""
 
 HEADER = ".terminal-controls button, .terminal-controls select"
+KEYBOARD = "#keyboard-button"
 
 
 def check(name, passed, detail=""):
@@ -235,12 +237,13 @@ def arrows(label, p):
 
 
 def keyboard_button(label, p):
-    button = "#keybar [data-action=keyboard]"
+    button = KEYBOARD
     info = p.page.evaluate("""s => { const b = document.querySelector(s);
-        return b && { text: b.textContent.trim(), title: b.title, aria: b.getAttribute('aria-label') }; }""", button)
-    check(f"{label}: the key bar has a keyboard button with a text label, title and aria-label",
-          bool(info) and info["text"].isascii() and info["text"].isalpha() and bool(info["title"]) and bool(info["aria"]), info)
-    if not info:
+        return b && { header: !!b.closest('.terminal-controls'), shown: b.offsetParent !== null,
+                      icon: !!b.querySelector('svg'), title: b.title, aria: b.getAttribute('aria-label') }; }""", button)
+    check(f"{label}: the header shows a keyboard button with an icon, title and aria-label",
+          bool(info) and info["header"] and info["shown"] and info["icon"] and bool(info["title"]) and bool(info["aria"]), info)
+    if not info or not info["shown"]:
         return
     # focus reporting on: a blur and a focus would otherwise each send a report to the program
     p.page.evaluate("new Promise(done => term.write('\\x1b[?1004h', done))")
@@ -271,9 +274,9 @@ def keyboard_button(label, p):
     p.page.evaluate("term.focus()")
 
 
-def unchanged_keybar(label, p, header_min_height):
-    """The values the stylesheet gave before touch scaling existed."""
-    bar = p.buttons("#keybar button:not([data-action=keyboard])")
+def unchanged_keybar(label, p, header_min_height, header_padding):
+    """The values the stylesheet gave before touch scaling existed (touch screens have compact header buttons)."""
+    bar = p.buttons("#keybar button")
     check(f"{label}: key bar buttons are 44px high with the usual text",
           len(bar) == 14 and all(abs(b["height"] - 44) < 0.5 and b["width"] >= 43.5 and b["fontSize"] == "14.4px"
                                  and b["minHeight"] == "44px" and b["padding"] == "0px 11.2px" for b in bar),
@@ -281,11 +284,49 @@ def unchanged_keybar(label, p, header_min_height):
     style = p.page.evaluate("""() => { const s = getComputedStyle(document.getElementById('keybar'));
         return [s.gap, s.padding]; }""")
     check(f"{label}: key bar gap and padding unchanged", style == ["5.6px", "5.6px 8px"], style)
-    header = p.buttons(".terminal-controls button")
-    check(f"{label}: header buttons unchanged",
-          len(header) == 3 and all(b["minHeight"] == header_min_height and b["padding"] == "12px 24px"
+    header = p.buttons(".terminal-controls button:not(#keyboard-button)")
+    check(f"{label}: header buttons have the expected metrics",
+          len(header) == 3 and all(b["minHeight"] == header_min_height and b["padding"] == header_padding
                                    and b["fontSize"] == "16px" and b["icon"] == "16px" for b in header),
           [(b["minHeight"], b["padding"], b["fontSize"], b["icon"]) for b in header])
+
+
+def header_inside(label, p):
+    s = p.state()
+    found = p.buttons(HEADER)
+    check(f"{label}: every header control is inside the screen",
+          len(found) >= 3 and all(b["left"] >= 0 and b["right"] <= s["width"] + 0.5 for b in found),
+          [(b["name"], round(b["left"]), round(b["right"])) for b in found])
+
+
+def narrow_screens(browser):
+    """The keys used most, Esc to the right arrow, and the header controls fit on narrower phones."""
+    phone = dict(device_scale_factor=2.625, is_mobile=True, has_touch=True)
+    for width in (320, 360, 384, 412):
+        p = Page(browser, desktop_site=True, user_agent=DESKTOP_UA, viewport={"width": width, "height": 800}, **phone)
+        s = p.state()
+        label = f"desktop site {width}px"
+        keys = p.buttons("#keybar button")[:8]
+        check(f"{label}: Esc to the right arrow are on screen without scrolling the bar",
+              [b["name"] for b in keys][-1] == "right" and max(b["right"] for b in keys) <= s["width"] + 0.5,
+              [(b["name"], round(b["right"])) for b in keys])
+        low = 37 if width < 360 else 40
+        small = [(b["name"], round(b["width"] * s["scale"], 1), round(b["height"] * s["scale"], 1)) for b in keys
+                 if b["width"] * s["scale"] < low or b["height"] * s["scale"] < 40]
+        check(f"{label}: those keys are at least {low}px wide and 40px high on screen", not small, small)
+        header_inside(label, p)
+        small = [(b["name"], round(min(b["width"], b["height"]) * s["scale"], 1)) for b in p.buttons(KEYBOARD)
+                 if min(b["width"], b["height"]) * s["scale"] < 40]
+        check(f"{label}: the keyboard button is at least 40px on screen", len(p.buttons(KEYBOARD)) == 1 and not small, small)
+        p.close()
+        p = Page(browser, user_agent=PHONE_UA, viewport={"width": width, "height": 800}, **phone)
+        label = f"phone {width}px"
+        header_inside(label, p)
+        check(f"{label}: the keyboard button is shown", len(p.buttons(KEYBOARD)) == 1)
+        p.tap("#keybar-toggle")
+        check(f"{label}: and stays when the key bar is turned off",
+              len(p.buttons("#keybar button")) == 0 and len(p.buttons(KEYBOARD)) == 1)
+        p.close()
 
 
 def zoom_out(p, rest):
@@ -373,7 +414,7 @@ def run(pw):
     s = p.state()
     check("phone: device-width layout at scale 1", s["layoutWidth"] == 412 and abs(s["scale"] - 1) < 0.01, s)
     check("phone: default text size is 14 and not stored", s["font"] == 14 and s["stored"] is None, (s["font"], s["stored"]))
-    unchanged_keybar("phone", p, "44px")
+    unchanged_keybar("phone", p, "44px", "12px")
     right = max(b["right"] for b in p.buttons("#keybar [data-key]"))
     check("phone: all arrows are on screen without scrolling the bar", right <= s["width"] + 0.5, right)
     keyboard_and_offset("phone", p)
@@ -388,7 +429,7 @@ def run(pw):
     s = p.state()
     resting = s["scale"]
     check("desktop site: 980px layout at a scale of about 0.42", 979 <= s["layoutWidth"] <= 981 and 0.40 < resting < 0.44, s)
-    for label, selector, count in (("key bar", "#keybar button", 15), ("header", HEADER, 4)):
+    for label, selector, count in (("key bar", "#keybar button", 14), ("header", HEADER, 5)):
         found = p.buttons(selector)
         small = [(b["name"], round(min(b["width"], b["height"]) * resting, 1)) for b in found
                  if min(b["width"], b["height"]) * resting < 40]
@@ -452,12 +493,13 @@ def run(pw):
     s = p.state()
     check("mouse desktop: default text size is 14, key bar hidden",
           s["font"] == 14 and not p.page.evaluate("document.body.classList.contains('keybar-on')"), s["font"])
+    check("mouse desktop: no keyboard button", len(p.buttons(KEYBOARD)) == 0)
     header = p.buttons(".terminal-controls button")
     check("mouse desktop: header buttons have no touch minimum",
           len(header) == 3 and all(b["height"] < 44 for b in header), [b["height"] for b in header])
     p.page.click("#keybar-toggle")
     p.settle()
-    unchanged_keybar("mouse desktop", p, "auto")
+    unchanged_keybar("mouse desktop", p, "auto", "12px 24px")
     bar_at_bottom("mouse desktop", p)
     p.inputs()
     for d in ("left", "down", "up", "right"):
@@ -466,7 +508,9 @@ def run(pw):
     check("mouse desktop: the four arrows send their sequences", got == ["\x1b[D", "\x1b[B", "\x1b[A", "\x1b[C"], repr(got))
     check("mouse desktop: no script errors", not p.errors, p.errors)
     p.close()
-    # ---- zoom combined with a window change or a reload -------------------------------------------
+
+    # ---- narrow phones, zoom combined with a window change or a reload -----------------------------
+    narrow_screens(browser)
     portrait, landscape = {"width": 412, "height": 915}, {"width": 915, "height": 412}
     touch = dict(device_scale_factor=2.625, is_mobile=True, has_touch=True)
     zoomed_window_change(browser, "phone", portrait, landscape, user_agent=PHONE_UA, **touch)

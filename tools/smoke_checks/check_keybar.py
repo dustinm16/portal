@@ -160,7 +160,7 @@ async def run(ctx):
         if status != 200:
             return
         ctx.ok(f"keybar: {label} page carries the key bar, the toggle and the paste dialog",
-               'id="keybar"' in body and 'id="keybar-toggle"' in body and 'id="paste-dialog"' in body
+               'id="keybar"' in body and 'id="keybar-toggle"' in body and 'id="keyboard-button"' in body and 'id="paste-dialog"' in body
                and all(f'data-key="{k}"' in body for k in ("esc", "tab", "left", "right", "up", "down"))
                and 'data-mod="ctrl"' in body and 'data-mod="alt"' in body, "")
         ctx.ok(f"keybar: {label} page loads terminal.js v8 after the key helper, host-key script kept",
