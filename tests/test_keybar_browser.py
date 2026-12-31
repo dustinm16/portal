@@ -8,8 +8,9 @@ meta tag ignored, so the 980px layout is drawn at a scale of about 0.42 on a 412
 browser toolbar are a stand-in for visualViewport with a smaller height (and a non-zero offsetTop); pinch zoom is the
 browser's own page scale.
 
-What it proves: the key bar ends at the bottom of the visual viewport; pinch zoom does not resize the terminal; rotating
-the phone is not taken for a pinch; in desktop-site mode the key bar and header buttons are at least 40px on screen and
+What it proves: the key bar ends at the bottom of the visual viewport; pinch zoom does not resize the terminal, also
+when the window is rotated or resized or the page is reloaded while zoomed in; rotating the phone is not taken for a
+pinch; in desktop-site mode the key bar and header buttons are at least 40px on screen and
 the default text is larger without being stored; device-width and desktop-with-mouse metrics are the ones before the
 change; the arrows send their sequences on real touch taps; the keyboard button blurs and refocuses the input field and
 sends nothing. It cannot prove that a real phone raises its keyboard, or Android's zoom towards a focused field.
@@ -287,6 +288,67 @@ def unchanged_keybar(label, p, header_min_height):
           [(b["minHeight"], b["padding"], b["fontSize"], b["icon"]) for b in header])
 
 
+def zoom_out(p, rest):
+    """Pinch back out in two steps and then all the way. Returns the sizes sent before the last step."""
+    start = p.state()["scale"]
+    count = len(p.state()["sizes"])
+    for part in (0.6, 0.3):
+        p.pinch(rest + (start - rest) * part)
+    on_the_way = p.state()["sizes"][count:]
+    p.pinch(rest)
+    return on_the_way
+
+
+def as_loaded(s):
+    return (s["cols"], s["rows"], s["font"], s["vvHeight"])
+
+
+def zoomed_window_change(browser, label, size_a, size_b, **kw):
+    """Rotate or resize the window while pinch zoomed, then zoom out: the zoomed scale never counts as rest."""
+    ref = Page(browser, viewport=size_b, **kw)
+    want = ref.state()
+    ref.close()
+    p = Page(browser, viewport=size_a, **kw)
+    p.pinch(p.state()["scale"] * 3)
+    count = len(p.state()["sizes"])
+    p.page.set_viewport_size(size_b)
+    p.settle()
+    s = p.state()
+    label = f"{label}, window changed while zoomed"
+    check(f"{label}: still zoomed (the case is real)", s["width"] < s["layoutWidth"] * 0.9, (s["width"], s["layoutWidth"]))
+    check(f"{label}: the text size is the one of the new window", s["font"] == want["font"], (s["font"], want["font"]))
+    changed = s["sizes"][count:]
+    check(f"{label}: at most one resize for the window change", len(changed) <= 1, changed)
+    on_the_way = zoom_out(p, want["scale"])
+    check(f"{label}: no resize while zooming out", on_the_way == [], on_the_way)
+    end = p.state()
+    check(f"{label}: zoomed out it is as if loaded at this size", as_loaded(end) == as_loaded(want), (as_loaded(end), as_loaded(want)))
+    check(f"{label}: no script errors", not p.errors, p.errors)
+    p.close()
+
+
+def zoomed_reload(browser, label, **kw):
+    p = Page(browser, **kw)
+    before = p.state()
+    p.pinch(before["scale"] * 2.5)
+    p.page.reload()
+    p.page.wait_for_function("window.__sent.some(m => m.type === 'resize')")
+    p.settle()
+    s = p.state()
+    label = f"{label}, reloaded while zoomed"
+    check(f"{label}: still zoomed (the case is real)", s["width"] < s["layoutWidth"] * 0.9, (s["width"], s["layoutWidth"]))
+    size = [before["cols"], before["rows"]]
+    # (the first fit runs before the shell selector shows and may have a row or two more)
+    check(f"{label}: text and terminal size as at rest",
+          s["font"] == before["font"] and s["sizes"][-1] == size
+          and all(c == size[0] and r >= size[1] for c, r in s["sizes"]), (s["font"], s["sizes"], before["font"], size))
+    on_the_way = zoom_out(p, before["scale"])
+    check(f"{label}: no new size while zooming out", all(x == size for x in on_the_way), on_the_way)
+    end = p.state()
+    check(f"{label}: zoomed out it is as before the reload", as_loaded(end) == as_loaded(before), (as_loaded(end), as_loaded(before)))
+    p.close()
+
+
 def run(pw):
     browser = pw.chromium.launch(executable_path=os.environ.get("CHROMIUM", "/usr/bin/chromium"), args=OFFLINE_ARGS)
     phone = dict(viewport={"width": 412, "height": 915}, device_scale_factor=2.625, is_mobile=True, has_touch=True)
@@ -389,6 +451,15 @@ def run(pw):
     check("mouse desktop: the four arrows send their sequences", got == ["\x1b[D", "\x1b[B", "\x1b[A", "\x1b[C"], repr(got))
     check("mouse desktop: no script errors", not p.errors, p.errors)
     p.close()
+    # ---- zoom combined with a window change or a reload -------------------------------------------
+    portrait, landscape = {"width": 412, "height": 915}, {"width": 915, "height": 412}
+    touch = dict(device_scale_factor=2.625, is_mobile=True, has_touch=True)
+    zoomed_window_change(browser, "phone", portrait, landscape, user_agent=PHONE_UA, **touch)
+    zoomed_window_change(browser, "desktop site", portrait, landscape, desktop_site=True, user_agent=DESKTOP_UA, **touch)
+    zoomed_window_change(browser, "mouse desktop", {"width": 1280, "height": 800}, {"width": 1000, "height": 800},
+                         user_agent=DESKTOP_UA)
+    zoomed_reload(browser, "phone", user_agent=PHONE_UA, **phone)
+    zoomed_reload(browser, "desktop site", desktop_site=True, user_agent=DESKTOP_UA, **phone)
     browser.close()
 
 

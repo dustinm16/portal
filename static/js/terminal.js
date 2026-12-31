@@ -108,8 +108,13 @@ function initTerminal(serviceId, wsPath) {
     // Fit terminal to container
     fitAddon.fit();
 
+    // The header can grow a line after the first fit (the shell selector appears later)
+    // without any window event.
+    if (window.ResizeObserver) new ResizeObserver(() => refit()).observe(container);
+
     // Connect to service
     connect();
+
 
     // Handle window resize (and the on-screen keyboard, see initKeybar)
     refit = debounce(() => {
@@ -117,6 +122,7 @@ function initTerminal(serviceId, wsPath) {
         sendResize();
     }, 100);
     window.addEventListener('resize', refit);
+    window.addEventListener('resize', syncViewport);  // the layout width changed
     window.addEventListener('load', syncViewport);   // the scale may not have settled yet
     syncViewport();
 
@@ -174,7 +180,7 @@ function coarsePointer() {
 function readViewport() {
     const vv = window.visualViewport;
     if (!vv) return;
-    viewport = TermKeys.viewportState(viewport, vv.scale, vv.width);
+    viewport = TermKeys.viewportState(vv.scale, vv.width, document.documentElement.clientWidth);
     const next = TermKeys.touchScale(viewport.resting, coarsePointer());
     if (next === touchScale) return;
     touchScale = next;

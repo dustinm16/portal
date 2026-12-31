@@ -22,7 +22,6 @@
     var FONT_MAX = 28;
     var FONT_DEFAULT = 14;
     var PINCH_TOLERANCE = 1.01;
-    var WINDOW_CHANGE = 0.05;
     var TOUCH_SCALE_MAX = 3;
 
     /**
@@ -149,26 +148,16 @@
     }
 
     /**
-     * The scale the page rests at, and whether it is pinch zoomed now. A phone's
-     * "desktop site" mode rests well below 1, so the resting scale is the
-     * smallest one seen. It starts over when the window itself changes (rotation,
-     * split screen): scale times visual width is the width on screen, which
-     * neither pinch zoom nor the on-screen keyboard changes. previous is the
-     * result of the last call, or null.
+     * The scale the page rests at, and whether it is pinch zoomed now. At rest
+     * the page fits the window; a phone's "desktop site" mode rests well below
+     * 1. Pinch zoom narrows the visual viewport and raises the scale while
+     * their product, the width on screen, stays, so one look at the layout width
+     * is enough: a rotation or a reload while zoomed in is not taken for rest.
      */
-    function viewportState(previous, scale, width) {
+    function viewportState(scale, width, layoutWidth) {
         var now = scale > 0 ? scale : 1;
-        var screenWidth = width > 0 ? width * now : 0;
-        var resting = now;
-        if (previous) {
-            var changed = screenWidth && previous.screenWidth &&
-                Math.abs(screenWidth - previous.screenWidth) > previous.screenWidth * WINDOW_CHANGE;
-            if (!changed) {
-                resting = Math.min(previous.resting, now);
-                screenWidth = previous.screenWidth || screenWidth;
-            }
-        }
-        return { resting: resting, screenWidth: screenWidth, zoomed: now > resting * PINCH_TOLERANCE };
+        var resting = width > 0 && layoutWidth > 0 ? Math.min(1, width * now / layoutWidth) : 1;
+        return { resting: resting, zoomed: now > resting * PINCH_TOLERANCE };
     }
 
     /**

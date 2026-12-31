@@ -147,7 +147,9 @@ function build(opts) {
     document: {
       getElementById: id => els[id] || null,
       querySelector: sel => { const m = sel.match(/\[data-mod="(\w+)"\]/); return m ? els['keybar'].children.find(c => c.dataset.mod === m[1]) : null; },
-      body: bodyCls, documentElement: { style }, activeElement: null,
+      // the layout width: the visual viewport's width at rest
+      body: bodyCls, documentElement: { style, clientWidth: opts.layoutWidth || (opts.viewport && opts.viewport.width) || 0 },
+      activeElement: null,
       addEventListener() {},
     },
     Terminal: FakeTerminal, FitAddon: { FitAddon: class { fit() {} } },
@@ -400,6 +402,13 @@ async function main() {
   p.viewport({ scale: 1.5, width: 274.7, height: 333 });
   check('phone at device width: pinch zoom leaves the height alone', p.style.props['--vv-height'] === '500px', p.style.props['--vv-height']);
 
+  // --- loaded while pinch zoomed: the zoomed scale is not the resting one ---
+  p = build({ coarse: true, layoutWidth: 980, viewport: { scale: 1.05, width: 392, height: 870 } });
+  check('loaded zoomed, desktop site: controls and default font as at rest', p.term().options.fontSize === 28 && Math.abs(Number(p.style.props['--touch-scale']) - 1 / 0.42) < 1e-9, [p.term().options.fontSize, p.style.props['--touch-scale']]);
+  check('loaded zoomed: the zoomed height is not published', !('--vv-height' in p.style.props), JSON.stringify(p.style.props));
+  p.viewport({ scale: 0.42, width: 980, height: 2176 });
+  check('zoomed out: the height is published', p.style.props['--vv-height'] === '2176px', p.style.props['--vv-height']);
+
   // --- the keyboard button ---
   p = build({ coarse: true });
   p.click('Ctrl');
@@ -485,20 +494,21 @@ t('visible: touch default', K.keybarVisible(null, true) === true && K.keybarVisi
 t('visible: stored choice wins', K.keybarVisible('1', false) === true && K.keybarVisible('0', true) === false);
 t('visible: junk stored value falls back', K.keybarVisible('x', true) === true && K.keybarVisible('x', false) === false);
 t('font clamp', K.clampFontSize(3) === 8 && K.clampFontSize(99) === 28 && K.clampFontSize('16') === 16 && K.clampFontSize('x') === 14 && K.clampFontSize(null) === 8);
-// pinch zoom against the resting scale
-let v = K.viewportState(null, 1, 412);
-t('viewport: first look is not zoomed', v.resting === 1 && !v.zoomed);
-t('viewport: 1% above the resting scale is not a pinch', !K.viewportState(v, 1.009, 408.3).zoomed);
-t('viewport: more than 1% above it is', K.viewportState(v, 1.02, 403.9).zoomed);
-v = K.viewportState(null, 0.42, 980);
-let z = K.viewportState(v, 0.9, 457.3);
-t('viewport: desktop site, a zoom below 1:1 is a pinch', z.zoomed && z.resting === 0.42);
-t('viewport: and zooming back is not', !K.viewportState(z, 0.42, 980).zoomed);
-let late = K.viewportState(K.viewportState(null, 0.9, 457.3), 0.42, 980);
-t('viewport: the smallest scale seen wins', late.resting === 0.42 && !late.zoomed);
-let turned = K.viewportState(v, 0.933, 980.7);
-t('viewport: rotation starts over', turned.resting === 0.933 && !turned.zoomed);
-t('viewport: no width reported', K.viewportState(K.viewportState(null, 1), 1.5).zoomed && !K.viewportState(null, undefined).zoomed);
+// pinch zoom against the resting scale: scale, visual width, layout width
+let v = K.viewportState(1, 412, 412);
+t('viewport: at rest', v.resting === 1 && !v.zoomed);
+t('viewport: 1% above the resting scale is not a pinch', !K.viewportState(1.009, 408.3, 412).zoomed);
+t('viewport: more than 1% above it is', K.viewportState(1.02, 403.9, 412).zoomed);
+v = K.viewportState(0.42, 980, 980);
+t('viewport: desktop site rests below 1', v.resting === 0.42 && !v.zoomed);
+let z = K.viewportState(0.9, 457.3, 980);
+t('viewport: desktop site, a zoom below 1:1 is a pinch, also on the first look', z.zoomed && Math.abs(z.resting - 0.42) < 0.001, z.resting);
+let turned = K.viewportState(0.933, 980.7, 980);
+t('viewport: rotated, at the new rest', !turned.zoomed && Math.abs(turned.resting - 0.933) < 0.01, turned.resting);
+let both = K.viewportState(1.26, 726, 980);
+t('viewport: rotated while zoomed is still zoomed', both.zoomed && Math.abs(both.resting - 0.933) < 0.001, both.resting);
+t('viewport: the resting scale is never above 1', K.viewportState(1, 500, 412).resting === 1);
+t('viewport: without widths, above 1 is a pinch', K.viewportState(1.5).zoomed && !K.viewportState(1).zoomed && !K.viewportState(undefined).zoomed && !K.viewportState(1, 412, 0).zoomed);
 t('touch scale: only a touch device resting below 1', K.touchScale(0.42, false) === 1 && K.touchScale(1, true) === 1 && K.touchScale(0.995, true) === 1 && K.touchScale(undefined, true) === 1);
 t('touch scale: the inverse of the resting scale, at most 3', Math.abs(K.touchScale(0.42, true) - 1 / 0.42) < 1e-9 && K.touchScale(0.2, true) === 3);
 t('default font size', K.defaultFontSize(1) === 14 && K.defaultFontSize(1.5) === 21 && K.defaultFontSize(2.4) === 28 && K.defaultFontSize() === 14);
