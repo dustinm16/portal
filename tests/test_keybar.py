@@ -367,6 +367,11 @@ async function main() {
   check('font size stops at the minimum', p.term().options.fontSize === 8);
   for (let i = 0; i < 60; i++) p.click('A+');
   check('font size stops at the maximum', p.term().options.fontSize === 28);
+  p = build({ coarse: true, viewport: { scale: 0.42, width: 980, height: 2176 } });
+  p.click('A+');
+  check('A+ at the maximum stores nothing', !('portal.terminal.fontsize' in p.store), p.store['portal.terminal.fontsize']);
+  p.viewport({ scale: 0.933, width: 980.7, height: 440 });
+  check('and the default still follows a rotation', p.term().options.fontSize === 15, p.term().options.fontSize);
   p = build({ coarse: true, storage: { 'portal.terminal.fontsize': '19' } });
   check('stored font size is used at start', p.term().options.fontSize === 19);
   p = build({ coarse: true, storage: { 'portal.terminal.fontsize': 'junk' } });

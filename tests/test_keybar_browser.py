@@ -349,6 +349,21 @@ def zoomed_reload(browser, label, **kw):
     p.close()
 
 
+def unchosen_at_maximum(browser, **kw):
+    """A+ at the largest size changes nothing, so it must not count as the user's choice."""
+    ref = Page(browser, desktop_site=True, viewport={"width": 915, "height": 412}, **kw)
+    want = ref.state()["font"]
+    ref.close()
+    p = Page(browser, desktop_site=True, viewport={"width": 412, "height": 915}, **kw)
+    p.tap("#keybar [data-action=font-larger]")
+    s = p.state()
+    check("desktop site: A+ at the maximum stores nothing", s["font"] == 28 and s["stored"] is None, (s["font"], s["stored"]))
+    p.page.set_viewport_size({"width": 915, "height": 412})
+    p.settle()
+    check("desktop site: after it the text size still follows a rotation", p.state()["font"] == want, (p.state()["font"], want))
+    p.close()
+
+
 def run(pw):
     browser = pw.chromium.launch(executable_path=os.environ.get("CHROMIUM", "/usr/bin/chromium"), args=OFFLINE_ARGS)
     phone = dict(viewport={"width": 412, "height": 915}, device_scale_factor=2.625, is_mobile=True, has_touch=True)
@@ -460,6 +475,7 @@ def run(pw):
                          user_agent=DESKTOP_UA)
     zoomed_reload(browser, "phone", user_agent=PHONE_UA, **phone)
     zoomed_reload(browser, "desktop site", desktop_site=True, user_agent=DESKTOP_UA, **phone)
+    unchosen_at_maximum(browser, user_agent=DESKTOP_UA, **touch)
     browser.close()
 
 

@@ -163,9 +163,9 @@ function setKeybar(visible, remember) {
 }
 
 function setFontSize(size) {
-    fontChosen = true;
     const next = TermKeys.clampFontSize(size);
-    if (next === term.options.fontSize) return;
+    if (next === term.options.fontSize) return;    // at a limit: nothing was chosen
+    fontChosen = true;
     term.options.fontSize = next;
     storageSet(STORAGE_FONT, String(next));
     fitAddon.fit();
